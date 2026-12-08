@@ -1,0 +1,7 @@
+server
+client
+*.test
+*.out
+.DS_Store
+.vscode/
+.idea/
