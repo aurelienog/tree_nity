@@ -85,17 +85,30 @@ func (c *Consumer) UpdateOffset(offset uint32) {
 
 // GetClientID returns the consumer's unique identifier.
 func (c *Consumer) GetClientID() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
 	return c.metadata.ClientID
 }
 
 // GetTopic returns the topic the consumer is subscribed to.
 func (c *Consumer) GetTopic() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
 	return c.metadata.Topic
 }
 
 // GetPrefix returns the consumer's key prefix.
 func (c *Consumer) GetPrefix() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
 	return c.metadata.Prefix
+}
+
+func (c *Consumer) GetIPCPath() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.metadata.IPCPath
 }
 
 // GetMetadata returns a copy of the consumer's metadata.
@@ -125,4 +138,14 @@ func (c *Consumer) GetConnectedAt() time.Time {
 // Validate checks whether the consumer's metadata is valid.
 func (c *Consumer) Validate() error {
 	return c.metadata.Validate()
+}
+
+// UpdateSubscription updates the consumer's subscription information.
+func (c *Consumer) UpdateSubscription(topic, prefix, ipcPath string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.metadata.Topic = topic
+	c.metadata.Prefix = prefix
+	c.metadata.IPCPath = ipcPath
 }
