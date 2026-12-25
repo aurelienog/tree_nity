@@ -26,34 +26,50 @@ func TestConsumerPackageIntegration(t *testing.T) {
 			Topic:    "users",
 			Prefix:   "",
 		}),
-		{
-			Metadata: Metadata{
-				ClientID: "client_04",
-				Topic:    "users",
-				Prefix:   "payment",
-			},
-		},
+		NewConsumer(Metadata{
+			ClientID: "client_04",
+			Topic:    "users",
+			Prefix:   "payment",
+		}),
 	}
 
-	// Register consumers and their prefixes.
+	// Verify that all consumers start disconnected.
+	for _, c := range consumers {
+		if c.IsConnected() {
+			t.Errorf("Consumer %q should start disconnected",
+				c.GetClientID())
+		}
+	}
+
+	// Register consumers in ConsumerManager.
 	for _, c := range consumers {
 		if err := consumerManager.Register(c); err != nil {
 			t.Fatalf("Register consumer %q: %v",
-				c.Metadata.ClientID, err)
-		}
-
-		if err := prefixManager.Register(
-			c.Metadata.Prefix,
-			c.Metadata.ClientID,
-		); err != nil {
-			t.Fatalf("Register prefix for %q: %v",
-				c.Metadata.ClientID, err)
+				c.GetClientID(), err)
 		}
 	}
 
-	// Verify registered consumers.
 	if got := consumerManager.Count(); got != 4 {
 		t.Fatalf("ConsumerManager.Count() = %d, want 4", got)
+	}
+
+	// Simulate successful IPC connections.
+	for _, c := range consumers {
+		c.SetConnected(true)
+
+		if !c.IsConnected() {
+			t.Fatalf("Consumer %q should be connected",
+				c.GetClientID())
+		}
+
+		// Register prefix only after successful connection.
+		if err := prefixManager.Register(
+			c.GetPrefix(),
+			c.GetClientID(),
+		); err != nil {
+			t.Fatalf("Register prefix for %q: %v",
+				c.GetClientID(), err)
+		}
 	}
 
 	// Simulate incoming messages.
@@ -105,7 +121,7 @@ func TestConsumerPackageIntegration(t *testing.T) {
 					test.key, got, test.want)
 			}
 
-			// Verify that every matched ID exists in ConsumerManager.
+			// Verify that every matched consumer exists and is connected.
 			for _, clientID := range got {
 				c, err := consumerManager.Get(clientID)
 				if err != nil {
@@ -114,24 +130,35 @@ func TestConsumerPackageIntegration(t *testing.T) {
 					continue
 				}
 
-				if c.Metadata.ClientID != clientID {
-					t.Errorf("Consumer ID = %q, want %q",
-						c.Metadata.ClientID, clientID)
+				if !c.IsConnected() {
+					t.Errorf("Consumer %q is disconnected",
+						clientID)
 				}
 			}
 		})
 	}
 
-	// Remove one consumer from both managers.
-	if err := consumerManager.Unregister("client_01"); err != nil {
-		t.Fatalf("Unregister consumer: %v", err)
+	// Simulate client_01 disconnecting.
+	disconnectedConsumer, err := consumerManager.Get("client_01")
+	if err != nil {
+		t.Fatalf("Get consumer: %v", err)
 	}
 
-	if err := prefixManager.Unregister("user", "client_01"); err != nil {
+	disconnectedConsumer.SetConnected(false)
+
+	if disconnectedConsumer.IsConnected() {
+		t.Error("Consumer client_01 should be disconnected")
+	}
+
+	// Remove its prefix from the routing index.
+	if err := prefixManager.Unregister(
+		disconnectedConsumer.GetPrefix(),
+		disconnectedConsumer.GetClientID(),
+	); err != nil {
 		t.Fatalf("Unregister prefix: %v", err)
 	}
 
-	// Verify that the removed consumer no longer receives messages.
+	// Verify that the disconnected consumer no longer receives messages.
 	got := prefixManager.Match([]byte("user.login.success"))
 
 	want := []string{
@@ -140,13 +167,26 @@ func TestConsumerPackageIntegration(t *testing.T) {
 	}
 
 	if !reflect.DeepEqual(got, want) {
-		t.Errorf("Match() after unregister = %v, want %v",
+		t.Errorf("Match() after disconnect = %v, want %v",
 			got, want)
 	}
 
-	// Verify that the consumer no longer exists.
+	// The disconnected consumer still exists in ConsumerManager.
+	if _, err := consumerManager.Get("client_01"); err != nil {
+		t.Errorf("Disconnected consumer should still exist: %v", err)
+	}
+
+	// Simulate complete consumer removal.
+	if err := consumerManager.Unregister("client_01"); err != nil {
+		t.Fatalf("Unregister consumer: %v", err)
+	}
+
 	if _, err := consumerManager.Get("client_01"); err != ErrConsumerNotFound {
 		t.Errorf("Get() error = %v, want %v",
 			err, ErrConsumerNotFound)
+	}
+
+	if got := consumerManager.Count(); got != 3 {
+		t.Errorf("ConsumerManager.Count() = %d, want 3", got)
 	}
 }
