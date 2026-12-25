@@ -1,6 +1,9 @@
 package structures
 
-import "testing"
+import (
+	"reflect"
+	"testing"
+)
 
 func TestNewTrie(t *testing.T) {
 	trie := NewTrie()
@@ -13,41 +16,49 @@ func TestNewTrie(t *testing.T) {
 		t.Fatal("Trie root should not be nil")
 	}
 
-	if trie.Root.IsEnd {
-		t.Error("Root should not be marked as end")
+	if trie.Root.Children == nil {
+		t.Fatal("Root children should not be nil")
 	}
 
 	if trie.Root.Children.Size != 0 {
 		t.Errorf("Expected 0 children, got %d", trie.Root.Children.Size)
 	}
+
+	if len(trie.Root.Clients) != 0 {
+		t.Errorf("Expected 0 root clients, got %d", len(trie.Root.Clients))
+	}
+
+	if len(trie.Wildcards) != 0 {
+		t.Errorf("Expected 0 wildcards, got %d", len(trie.Wildcards))
+	}
 }
 
-func TestInsertAndSearch(t *testing.T) {
+func TestInsertAndMatch(t *testing.T) {
 	trie := NewTrie()
 
-	trie.Insert("car")
-	trie.Insert("cat")
-	trie.Insert("dog")
+	trie.Insert([]byte("car"), "client_01")
+	trie.Insert([]byte("cat"), "client_02")
+	trie.Insert([]byte("dog"), "client_03")
 
 	tests := []struct {
-		prefix string
-		want   bool
+		key  []byte
+		want []string
 	}{
-		{"car", true},
-		{"cat", true},
-		{"dog", true},
-		{"ca", false},
-		{"do", false},
-		{"cow", false},
+		{[]byte("car"), []string{"client_01"}},
+		{[]byte("cart"), []string{"client_01"}},
+		{[]byte("cat"), []string{"client_02"}},
+		{[]byte("dog"), []string{"client_03"}},
+		{[]byte("cow"), []string{}},
+		{[]byte("ca"), []string{}},
 	}
 
 	for _, test := range tests {
-		got := trie.Search(test.prefix)
+		got := trie.Match(test.key)
 
-		if got != test.want {
+		if !reflect.DeepEqual(got, test.want) {
 			t.Errorf(
-				"Search(%q) = %v, want %v",
-				test.prefix,
+				"Match(%q) = %v, want %v",
+				test.key,
 				got,
 				test.want,
 			)
@@ -55,55 +66,128 @@ func TestInsertAndSearch(t *testing.T) {
 	}
 }
 
-func TestInsertDuplicate(t *testing.T) {
+func TestInsertDuplicateClient(t *testing.T) {
 	trie := NewTrie()
 
-	trie.Insert("hello")
-	trie.Insert("hello")
-	trie.Insert("hello")
+	trie.Insert([]byte("hello"), "client_01")
+	trie.Insert([]byte("hello"), "client_01")
+	trie.Insert([]byte("hello"), "client_01")
 
-	if !trie.Search("hello") {
-		t.Error("Expected 'hello' to exist after duplicate insertions")
+	got := trie.Match([]byte("hello"))
+	want := []string{"client_01"}
+
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("Match() = %v, want %v", got, want)
 	}
 }
 
-func TestSearchNonExistentPrefix(t *testing.T) {
+func TestMultipleClientsSamePrefix(t *testing.T) {
 	trie := NewTrie()
 
-	trie.Insert("hello")
+	trie.Insert([]byte("user"), "client_01")
+	trie.Insert([]byte("user"), "client_02")
+	trie.Insert([]byte("user"), "client_03")
 
-	if trie.Search("world") {
-		t.Error("Search should return false for a non-existent prefix")
+	got := trie.Match([]byte("user.login"))
+
+	want := []string{
+		"client_01",
+		"client_02",
+		"client_03",
+	}
+
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("Match() = %v, want %v", got, want)
 	}
 }
 
-func TestStartsWith(t *testing.T) {
+func TestMatchMultiplePrefixes(t *testing.T) {
 	trie := NewTrie()
 
-	trie.Insert("car")
-	trie.Insert("dog")
+	trie.Insert([]byte("u"), "client_01")
+	trie.Insert([]byte("user"), "client_02")
+	trie.Insert([]byte("user.login"), "client_03")
+
+	got := trie.Match([]byte("user.login.success"))
+
+	want := []string{
+		"client_01",
+		"client_02",
+		"client_03",
+	}
+
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("Match() = %v, want %v", got, want)
+	}
+}
+
+func TestMatchNonExistentPrefix(t *testing.T) {
+	trie := NewTrie()
+
+	trie.Insert([]byte("hello"), "client_01")
+
+	got := trie.Match([]byte("world"))
+
+	if len(got) != 0 {
+		t.Errorf("Expected no matches, got %v", got)
+	}
+}
+
+func TestMatchPartialKey(t *testing.T) {
+	trie := NewTrie()
+
+	trie.Insert([]byte("hello"), "client_01")
+
+	got := trie.Match([]byte("hel"))
+
+	if len(got) != 0 {
+		t.Errorf("Expected no matches, got %v", got)
+	}
+}
+
+func TestMatchEmptyKey(t *testing.T) {
+	trie := NewTrie()
+
+	trie.Insert([]byte("hello"), "client_01")
+
+	got := trie.Match([]byte{})
+
+	if len(got) != 0 {
+		t.Errorf("Expected no matches, got %v", got)
+	}
+}
+
+func TestWildcardPrefix(t *testing.T) {
+	trie := NewTrie()
+
+	trie.Insert([]byte{}, "client_01")
+	trie.Insert([]byte("user"), "client_02")
 
 	tests := []struct {
-		prefix string
-		want   bool
+		key  []byte
+		want []string
 	}{
-		{"ca", true},
-		{"car", true},
-		{"do", true},
-		{"dog", true},
-		{"c", true},
-		{"d", true},
-		{"z", false},
-		{"cars", false},
+		{
+			key:  []byte("user.login"),
+			want: []string{"client_01", "client_02"},
+		},
+		{
+			key:  []byte("payment"),
+			want: []string{"client_01"},
+		},
+		{
+			key:  []byte{},
+			want: []string{"client_01"},
+		},
 	}
 
 	for _, test := range tests {
-		got := trie.StartsWith(test.prefix)
+		got := trie.Match(test.key)
 
-		if got != test.want {
+		if !reflect.DeepEqual(got, test.want) {
 			t.Errorf(
-				"StartsWith(%q) = %v, want %v",
-				test.prefix,
+				"Match(%q) = %v, want %v",
+				test.key,
 				got,
 				test.want,
 			)
@@ -111,167 +195,141 @@ func TestStartsWith(t *testing.T) {
 	}
 }
 
-func TestSharedPrefixes(t *testing.T) {
+func TestDuplicateWildcard(t *testing.T) {
 	trie := NewTrie()
 
-	trie.Insert("car")
-	trie.Insert("cart")
-	trie.Insert("carbon")
-	trie.Insert("cat")
+	trie.Insert([]byte{}, "client_01")
+	trie.Insert([]byte{}, "client_01")
 
-	tests := []string{
-		"car",
-		"cart",
-		"carbon",
-		"cat",
-	}
-
-	for _, prefix := range tests {
-		if !trie.Search(prefix) {
-			t.Errorf("Expected prefix %q to exist", prefix)
-		}
-	}
-
-	if trie.Search("ca") {
-		t.Error("'ca' should not be marked as an inserted prefix")
-	}
-
-	if !trie.StartsWith("ca") {
-		t.Error("Expected StartsWith('ca') to return true")
+	if len(trie.Wildcards) != 1 {
+		t.Errorf("Expected 1 wildcard, got %d", len(trie.Wildcards))
 	}
 }
 
-func TestTrieDelete(t *testing.T) {
+func TestBinaryKeys(t *testing.T) {
 	trie := NewTrie()
 
-	trie.Insert("hello")
+	prefix := []byte{0xFF, 0x00, 0xFE}
+	key := []byte{0xFF, 0x00, 0xFE, 0x01, 0x02}
 
-	trie.Delete("hello")
+	trie.Insert(prefix, "client_01")
 
-	if trie.Search("hello") {
-		t.Error("'hello' should not exist after deletion")
+	got := trie.Match(key)
+	want := []string{"client_01"}
+
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("Match() = %v, want %v", got, want)
+	}
+}
+
+func TestBinaryKeyMismatch(t *testing.T) {
+	trie := NewTrie()
+
+	trie.Insert([]byte{0xFF, 0x00}, "client_01")
+
+	got := trie.Match([]byte{0xFF, 0x01})
+
+	if len(got) != 0 {
+		t.Errorf("Expected no matches, got %v", got)
+	}
+}
+
+func TestUnicodeBytes(t *testing.T) {
+	trie := NewTrie()
+
+	trie.Insert([]byte("café"), "client_01")
+	trie.Insert([]byte("日本語"), "client_02")
+
+	tests := []struct {
+		key  []byte
+		want []string
+	}{
+		{[]byte("café au lait"), []string{"client_01"}},
+		{[]byte("日本語テスト"), []string{"client_02"}},
 	}
 
-	if trie.StartsWith("hello") {
-		t.Error("The path for 'hello' should have been removed")
+	for _, test := range tests {
+		got := trie.Match(test.key)
+
+		if !reflect.DeepEqual(got, test.want) {
+			t.Errorf("Match(%q) = %v, want %v", test.key, got, test.want)
+		}
+	}
+}
+
+func TestDeleteClient(t *testing.T) {
+	trie := NewTrie()
+
+	trie.Insert([]byte("hello"), "client_01")
+
+	trie.Delete([]byte("hello"), "client_01")
+
+	got := trie.Match([]byte("hello"))
+
+	if len(got) != 0 {
+		t.Errorf("Expected no matches after deletion, got %v", got)
+	}
+}
+
+func TestDeleteOneOfSeveralClients(t *testing.T) {
+	trie := NewTrie()
+
+	trie.Insert([]byte("hello"), "client_01")
+	trie.Insert([]byte("hello"), "client_02")
+
+	trie.Delete([]byte("hello"), "client_01")
+
+	got := trie.Match([]byte("hello"))
+	want := []string{"client_02"}
+
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("Match() = %v, want %v", got, want)
 	}
 }
 
 func TestDeleteSharedPrefix(t *testing.T) {
 	trie := NewTrie()
 
-	trie.Insert("car")
-	trie.Insert("cart")
+	trie.Insert([]byte("car"), "client_01")
+	trie.Insert([]byte("cart"), "client_02")
 
-	trie.Delete("car")
+	trie.Delete([]byte("car"), "client_01")
 
-	if trie.Search("car") {
-		t.Error("'car' should not be marked as an inserted prefix")
-	}
+	got := trie.Match([]byte("cart"))
+	want := []string{"client_02"}
 
-	if !trie.Search("cart") {
-		t.Error("'cart' should still exist after deleting 'car'")
-	}
-
-	if !trie.StartsWith("car") {
-		t.Error("The shared path 'car' should still exist")
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("Match() = %v, want %v", got, want)
 	}
 }
 
-func TestDeleteNonExistentPrefix(t *testing.T) {
+func TestDeleteWildcard(t *testing.T) {
 	trie := NewTrie()
 
-	trie.Insert("hello")
+	trie.Insert([]byte{}, "client_01")
+	trie.Insert([]byte{}, "client_02")
 
-	trie.Delete("world")
+	trie.Delete([]byte{}, "client_01")
 
-	if !trie.Search("hello") {
-		t.Error("Deleting a non-existent prefix should not affect existing prefixes")
+	got := trie.Match([]byte("anything"))
+	want := []string{"client_02"}
+
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("Match() = %v, want %v", got, want)
 	}
 }
 
-func TestDeletePartialPrefix(t *testing.T) {
+func TestDeleteNonExistentClient(t *testing.T) {
 	trie := NewTrie()
 
-	trie.Insert("hello")
+	trie.Insert([]byte("hello"), "client_01")
 
-	trie.Delete("hel")
+	trie.Delete([]byte("hello"), "client_02")
 
-	if !trie.Search("hello") {
-		t.Error("Deleting a non-terminal prefix should not remove 'hello'")
-	}
-}
+	got := trie.Match([]byte("hello"))
+	want := []string{"client_01"}
 
-func TestDeleteRepeatedly(t *testing.T) {
-	trie := NewTrie()
-
-	trie.Insert("hello")
-
-	trie.Delete("hello")
-	trie.Delete("hello")
-
-	if trie.Search("hello") {
-		t.Error("'hello' should not exist")
-	}
-}
-
-func TestEmptyString(t *testing.T) {
-	trie := NewTrie()
-
-	// An empty string can be inserted as a prefix.
-	trie.Insert("")
-
-	if !trie.Search("") {
-		t.Error("Search('') should return true after inserting an empty string")
-	}
-
-	if !trie.StartsWith("") {
-		t.Error("StartsWith('') should return true")
-	}
-
-	trie.Delete("")
-
-	if trie.Search("") {
-		t.Error("Search('') should return false after deleting the empty string")
-	}
-}
-
-func TestUnicodePrefix(t *testing.T) {
-	trie := NewTrie()
-
-	trie.Insert("café")
-	trie.Insert("日本語")
-
-	tests := []string{
-		"café",
-		"日本語",
-	}
-
-	for _, prefix := range tests {
-		if !trie.Search(prefix) {
-			t.Errorf("Expected Unicode prefix %q to exist", prefix)
-		}
-	}
-}
-
-func TestDeleteOneOfSeveralPrefixes(t *testing.T) {
-	trie := NewTrie()
-
-	trie.Insert("car")
-	trie.Insert("cat")
-	trie.Insert("dog")
-
-	trie.Delete("car")
-
-	if trie.Search("car") {
-		t.Error("'car' should have been deleted")
-	}
-
-	if !trie.Search("cat") {
-		t.Error("'cat' should still exist")
-	}
-
-	if !trie.Search("dog") {
-		t.Error("'dog' should still exist")
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("Match() = %v, want %v", got, want)
 	}
 }

@@ -2,11 +2,12 @@ package structures
 
 type TrieNode struct {
 	Children *HashMap
-	IsEnd    bool
+	Clients  []string
 }
 
 type Trie struct {
-	Root *TrieNode
+	Root      *TrieNode
+	Wildcards []string
 }
 
 type TriePath struct {
@@ -19,24 +20,37 @@ type TriePath struct {
 func NewTrie() *Trie {
 	root := &TrieNode{
 		Children: NewHashMap(10),
-		IsEnd:    false,
+		Clients:  make([]string, 0),
 	}
 
 	return &Trie{
-		Root: root,
+		Root:      root,
+		Wildcards: make([]string, 0),
 	}
 }
 
-// Insert adds a prefix to the Trie.
-func (t *Trie) Insert(prefix string) {
-	if t == nil || t.Root == nil {
+// Insert associates a client ID with a byte prefix.
+func (t *Trie) Insert(prefix []byte, clientID string) {
+	if t == nil || t.Root == nil || clientID == "" {
+		return
+	}
+
+	// Empty prefixes are stored as wildcards.
+	if len(prefix) == 0 {
+		for _, id := range t.Wildcards {
+			if id == clientID {
+				return
+			}
+		}
+
+		t.Wildcards = append(t.Wildcards, clientID)
 		return
 	}
 
 	current := t.Root
 
-	for _, char := range prefix {
-		key := string(char)
+	for i := 0; i < len(prefix); i++ {
+		key := string([]byte{prefix[i]})
 		entry := current.Children.Get(key)
 
 		if entry != nil {
@@ -49,7 +63,7 @@ func (t *Trie) Insert(prefix string) {
 		} else {
 			child := &TrieNode{
 				Children: NewHashMap(10),
-				IsEnd:    false,
+				Clients:  make([]string, 0),
 			}
 
 			current.Children.Insert(key, child)
@@ -57,74 +71,76 @@ func (t *Trie) Insert(prefix string) {
 		}
 	}
 
-	current.IsEnd = true
+	// Avoid duplicate client IDs for the same prefix.
+	for _, id := range current.Clients {
+		if id == clientID {
+			return
+		}
+	}
+
+	current.Clients = append(current.Clients, clientID)
 }
 
-// Search checks if a complete prefix exists in the Trie.
-func (t *Trie) Search(prefix string) bool {
+// Match returns all client IDs whose prefixes match the message key.
+func (t *Trie) Match(key []byte) []string {
 	if t == nil || t.Root == nil {
-		return false
+		return nil
 	}
+
+	// Add wildcard consumers directly.
+	matched := make([]string, 0, len(t.Wildcards))
+	matched = append(matched, t.Wildcards...)
 
 	current := t.Root
 
-	for _, char := range prefix {
-		entry := current.Children.Get(string(char))
+	for i := 0; i < len(key); i++ {
+		childKey := string([]byte{key[i]})
+		entry := current.Children.Get(childKey)
 
 		if entry == nil {
-			return false
+			break
 		}
 
 		child, ok := entry.Value.(*TrieNode)
 		if !ok {
-			return false
+			break
 		}
 
 		current = child
+
+		// Collect clients associated with this prefix.
+		matched = append(matched, current.Clients...)
 	}
 
-	return current.IsEnd
+	return matched
 }
 
-// StartsWith checks if the Trie contains a path
-// matching the given prefix.
-func (t *Trie) StartsWith(prefix string) bool {
-	if t == nil || t.Root == nil {
-		return false
+// Delete removes a client from a prefix.
+func (t *Trie) Delete(prefix []byte, clientID string) {
+	if t == nil || t.Root == nil || clientID == "" {
+		return
 	}
 
-	current := t.Root
-
-	for _, char := range prefix {
-		entry := current.Children.Get(string(char))
-
-		if entry == nil {
-			return false
+	// Handle wildcard consumers separately.
+	if len(prefix) == 0 {
+		for i, id := range t.Wildcards {
+			if id == clientID {
+				t.Wildcards = append(
+					t.Wildcards[:i],
+					t.Wildcards[i+1:]...,
+				)
+				return
+			}
 		}
 
-		child, ok := entry.Value.(*TrieNode)
-		if !ok {
-			return false
-		}
-
-		current = child
-	}
-
-	return true
-}
-
-// Delete removes a prefix and prunes unnecessary nodes.
-func (t *Trie) Delete(prefix string) {
-	if t == nil || t.Root == nil {
 		return
 	}
 
 	current := t.Root
-	path := []TriePath{}
+	path := make([]TriePath, 0, len(prefix))
 
-	// Find the prefix and save the traversal path.
-	for _, char := range prefix {
-		key := string(char)
+	for i := 0; i < len(prefix); i++ {
+		key := string([]byte{prefix[i]})
 		entry := current.Children.Get(key)
 
 		if entry == nil {
@@ -145,20 +161,22 @@ func (t *Trie) Delete(prefix string) {
 		current = child
 	}
 
-	// Only delete if the prefix was previously inserted.
-	if !current.IsEnd {
-		return
+	// Remove only the specified client.
+	for i, id := range current.Clients {
+		if id == clientID {
+			current.Clients = append(
+				current.Clients[:i],
+				current.Clients[i+1:]...,
+			)
+			break
+		}
 	}
 
-	// Remove the end-of-prefix marker.
-	current.IsEnd = false
-
-	// Prune unnecessary nodes from bottom to top.
+	// Prune nodes that are no longer needed.
 	for i := len(path) - 1; i >= 0; i-- {
 		step := path[i]
 
-		// Stop if the node is still needed.
-		if step.Child.IsEnd || step.Child.Children.Size > 0 {
+		if len(step.Child.Clients) > 0 || step.Child.Children.Size > 0 {
 			break
 		}
 
