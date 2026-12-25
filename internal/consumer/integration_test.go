@@ -53,6 +53,13 @@ func TestConsumerPackageIntegration(t *testing.T) {
 		t.Fatalf("ConsumerManager.Count() = %d, want 4", got)
 	}
 
+	allConsumers := consumerManager.All()
+
+	if len(allConsumers) != 4 {
+		t.Fatalf("ConsumerManager.All() returned %d consumers, want 4",
+			len(allConsumers))
+	}
+
 	// Simulate successful IPC connections.
 	for _, c := range consumers {
 		c.SetConnected(true)
@@ -181,6 +188,13 @@ func TestConsumerPackageIntegration(t *testing.T) {
 		t.Fatalf("Unregister consumer: %v", err)
 	}
 
+	allConsumers = consumerManager.All()
+
+	if len(allConsumers) != 3 {
+		t.Errorf("ConsumerManager.All() returned %d consumers, want 3",
+			len(allConsumers))
+	}
+
 	if _, err := consumerManager.Get("client_01"); err != ErrConsumerNotFound {
 		t.Errorf("Get() error = %v, want %v",
 			err, ErrConsumerNotFound)
@@ -189,4 +203,32 @@ func TestConsumerPackageIntegration(t *testing.T) {
 	if got := consumerManager.Count(); got != 3 {
 		t.Errorf("ConsumerManager.Count() = %d, want 3", got)
 	}
+
+	// Simulate updating client_02 subscription.
+	updatedConsumer, err := consumerManager.Get("client_02")
+	if err != nil {
+		t.Fatalf("Get consumer: %v", err)
+	}
+
+	updatedConsumer.UpdateSubscription(
+		"payments",
+		"payment",
+		"/tmp/client_02_updated",
+	)
+
+	if updatedConsumer.GetTopic() != "payments" {
+		t.Errorf("GetTopic() = %q, want payments",
+			updatedConsumer.GetTopic())
+	}
+
+	if updatedConsumer.GetPrefix() != "payment" {
+		t.Errorf("GetPrefix() = %q, want payment",
+			updatedConsumer.GetPrefix())
+	}
+
+	if updatedConsumer.GetIPCPath() != "/tmp/client_02_updated" {
+		t.Errorf("GetIPCPath() = %q, want /tmp/client_02_updated",
+			updatedConsumer.GetIPCPath())
+	}
+
 }
