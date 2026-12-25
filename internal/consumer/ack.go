@@ -30,7 +30,8 @@ func ResolveOffset(c *Consumer, requestedOffset *uint32) (uint32, error) {
 	return c.metadata.Offset, nil
 }
 
-// Commit accepts an ACK only if it matches the consumer's current offset.
+// Commit accepts an ACK if it is not older than the consumer's current offset.
+// Higher offsets are valid because messages may have been filtered by prefix.
 // After a successful ACK, the stored offset becomes acknowledgedOffset + 1.
 func Commit(c *Consumer, acknowledgedOffset uint32) error {
 	if c == nil {
@@ -40,8 +41,9 @@ func Commit(c *Consumer, acknowledgedOffset uint32) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	// Only the message currently being processed can be acknowledged.
-	if acknowledgedOffset != c.metadata.Offset {
+	// Reject past or duplicate ACKs.
+	// Higher offsets are valid because messages may have been filtered by prefix.
+	if acknowledgedOffset < c.metadata.Offset {
 		return ErrInvalidAck
 	}
 
