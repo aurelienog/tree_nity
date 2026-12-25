@@ -18,8 +18,8 @@ const (
 
 // Exit codes specified by the subject (precedence: 1 > 3 > 2).
 const (
-	ExitSuccess       = 0
-	ExitGeneralError  = 1
-	ExitTopicError    = 2
-	ExitIPCError      = 3
+	ExitSuccess      = 0
+	ExitGeneralError = 1
+	ExitTopicError   = 2
+	ExitIPCError     = 3
 )
