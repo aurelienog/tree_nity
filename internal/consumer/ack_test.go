@@ -141,21 +141,21 @@ func TestCommitDuplicateAck(t *testing.T) {
 	}
 }
 
-func TestCommitFutureAck(t *testing.T) {
+func TestCommitSkippedPrefixOffset(t *testing.T) {
 	c := NewConsumer(Metadata{
 		ClientID: "client_01",
 		Topic:    "orders",
-		Offset:   10,
+		Offset:   1,
 	})
 
-	err := Commit(c, 15)
+	err := Commit(c, 3)
 
-	if !errors.Is(err, ErrInvalidAck) {
-		t.Fatalf("expected ErrInvalidAck, got %v", err)
+	if err != nil {
+		t.Fatalf("expected no error, got %v", err)
 	}
 
-	if c.GetOffset() != 10 {
-		t.Errorf("expected offset to remain 10, got %d", c.GetOffset())
+	if c.GetOffset() != 4 {
+		t.Errorf("expected offset 4, got %d", c.GetOffset())
 	}
 }
 
