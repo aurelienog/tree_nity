@@ -10,6 +10,7 @@ import (
 var (
 	ErrConsumerAlreadyExists = errors.New("consumer already exists")
 	ErrConsumerNotFound      = errors.New("consumer not found")
+	ErrNilConsumer           = errors.New("consumer cannot be nil")
 )
 
 // ConsumerManager manages all registered consumers.
@@ -28,21 +29,23 @@ func NewConsumerManager() *ConsumerManager {
 // Register adds a consumer to the manager.
 func (m *ConsumerManager) Register(c *Consumer) error {
 	if c == nil {
-		return errors.New("consumer cannot be nil")
+		return ErrNilConsumer
 	}
 
-	if err := c.Metadata.Validate(); err != nil {
+	if err := c.Validate(); err != nil {
 		return err
 	}
+
+	clientID := c.GetClientID()
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	if m.consumers.Contains(c.Metadata.ClientID) {
+	if m.consumers.Contains(clientID) {
 		return ErrConsumerAlreadyExists
 	}
 
-	m.consumers.Insert(c.Metadata.ClientID, c)
+	m.consumers.Insert(clientID, c)
 
 	return nil
 }

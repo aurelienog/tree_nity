@@ -6,45 +6,56 @@ import (
 )
 
 func TestNewConsumer(t *testing.T) {
-	metadata := Metadata{
-		ClientID: "client_01",
-		Topic:    "orders",
-		Offset:   0,
-		Prefix:   "order",
-		IPCPath:  "/tmp/client_01",
-	}
-
-	before := time.Now()
-	c := NewConsumer(metadata)
-	after := time.Now()
+	c := NewConsumer(Metadata{})
 
 	if c == nil {
 		t.Fatal("NewConsumer() returned nil")
 	}
 
-	if c.Metadata.ClientID != metadata.ClientID {
-		t.Errorf("ClientID = %q, want %q", c.Metadata.ClientID, metadata.ClientID)
+	if c.IsConnected() {
+		t.Error("NewConsumer() should initialize consumer as disconnected")
 	}
 
-	if c.Metadata.Topic != metadata.Topic {
-		t.Errorf("Topic = %q, want %q", c.Metadata.Topic, metadata.Topic)
+	if !c.GetLastSeen().IsZero() {
+		t.Error("LastSeen should be zero before connection")
 	}
 
-	if c.Status != ConsumerConnected {
-		t.Errorf("Status = %v, want ConsumerConnected", c.Status)
+	if !c.GetConnectedAt().IsZero() {
+		t.Error("ConnectedAt should be zero before connection")
+	}
+}
+
+func TestSetConnectedInitializesTimestamps(t *testing.T) {
+	c := NewConsumer(Metadata{})
+
+	before := time.Now()
+	c.SetConnected(true)
+	after := time.Now()
+
+	if !c.IsConnected() {
+		t.Error("Consumer should be connected")
 	}
 
-	if c.LastSeen.Before(before) || c.LastSeen.After(after) {
-		t.Error("LastSeen was not initialized correctly")
-	}
+	connectedAt := c.GetConnectedAt()
+	lastSeen := c.GetLastSeen()
 
-	if c.ConnectedAt.Before(before) || c.ConnectedAt.After(after) {
+	if connectedAt.Before(before) || connectedAt.After(after) {
 		t.Error("ConnectedAt was not initialized correctly")
+	}
+
+	if lastSeen.Before(before) || lastSeen.After(after) {
+		t.Error("LastSeen was not initialized correctly")
 	}
 }
 
 func TestIsConnected(t *testing.T) {
 	c := NewConsumer(Metadata{})
+
+	if c.IsConnected() {
+		t.Error("New consumer should be disconnected")
+	}
+
+	c.SetConnected(true)
 
 	if !c.IsConnected() {
 		t.Error("IsConnected() = false, want true")
@@ -62,39 +73,42 @@ func TestSetConnected(t *testing.T) {
 
 	c.SetConnected(false)
 
-	if c.Status != ConsumerDisconnected {
-		t.Errorf("Status = %v, want ConsumerDisconnected", c.Status)
+	if c.IsConnected() {
+		t.Error("Consumer should be disconnected")
 	}
 
 	c.SetConnected(true)
 
-	if c.Status != ConsumerConnected {
-		t.Errorf("Status = %v, want ConsumerConnected", c.Status)
+	if !c.IsConnected() {
+		t.Error("Consumer should be connected")
 	}
 }
 
 func TestSetConnectedUpdatesLastSeen(t *testing.T) {
 	c := NewConsumer(Metadata{})
 
-	oldLastSeen := c.LastSeen
-
-	time.Sleep(10 * time.Millisecond)
+	before := time.Now()
 	c.SetConnected(true)
 
-	if !c.LastSeen.After(oldLastSeen) {
-		t.Error("SetConnected(true) did not update LastSeen")
+	lastSeen := c.GetLastSeen()
+
+	if lastSeen.Before(before) {
+		t.Error("SetConnected(true) did not initialize LastSeen")
 	}
 }
 
 func TestUpdateLastSeen(t *testing.T) {
 	c := NewConsumer(Metadata{})
 
-	oldLastSeen := c.LastSeen
+	c.SetConnected(true)
+	oldLastSeen := c.GetLastSeen()
 
 	time.Sleep(10 * time.Millisecond)
 	c.UpdateLastSeen()
 
-	if !c.LastSeen.After(oldLastSeen) {
+	newLastSeen := c.GetLastSeen()
+
+	if !newLastSeen.After(oldLastSeen) {
 		t.Error("UpdateLastSeen() did not update LastSeen")
 	}
 }
@@ -102,12 +116,62 @@ func TestUpdateLastSeen(t *testing.T) {
 func TestSetDisconnectedDoesNotUpdateLastSeen(t *testing.T) {
 	c := NewConsumer(Metadata{})
 
-	oldLastSeen := c.LastSeen
+	c.SetConnected(true)
+	oldLastSeen := c.GetLastSeen()
 
-	time.Sleep(10 * time.Millisecond)
 	c.SetConnected(false)
 
-	if !c.LastSeen.Equal(oldLastSeen) {
+	if !c.GetLastSeen().Equal(oldLastSeen) {
 		t.Error("SetConnected(false) unexpectedly updated LastSeen")
+	}
+}
+
+func TestReconnectUpdatesTimestamps(t *testing.T) {
+	c := NewConsumer(Metadata{})
+
+	c.SetConnected(true)
+	firstConnectedAt := c.GetConnectedAt()
+
+	c.SetConnected(false)
+
+	time.Sleep(10 * time.Millisecond)
+
+	beforeReconnect := time.Now()
+	c.SetConnected(true)
+	afterReconnect := time.Now()
+
+	newConnectedAt := c.GetConnectedAt()
+
+	if !newConnectedAt.After(firstConnectedAt) {
+		t.Error("ConnectedAt should be updated after reconnection")
+	}
+
+	if newConnectedAt.Before(beforeReconnect) ||
+		newConnectedAt.After(afterReconnect) {
+		t.Error("ConnectedAt was not initialized correctly after reconnection")
+	}
+}
+
+func TestGetOffset(t *testing.T) {
+	metadata := Metadata{
+		Offset: 10,
+	}
+
+	c := NewConsumer(metadata)
+
+	if got := c.GetOffset(); got != 10 {
+		t.Errorf("GetOffset() = %d, want 10", got)
+	}
+}
+
+func TestUpdateOffset(t *testing.T) {
+	c := NewConsumer(Metadata{
+		Offset: 5,
+	})
+
+	c.UpdateOffset(10)
+
+	if got := c.GetOffset(); got != 10 {
+		t.Errorf("GetOffset() = %d, want 10", got)
 	}
 }

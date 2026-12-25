@@ -15,24 +15,20 @@ const (
 
 // Consumer represents a client subscribed to a topic.
 type Consumer struct {
-	Metadata Metadata
+	metadata Metadata
 
-	Status      ConsumerStatus
-	LastSeen    time.Time
-	ConnectedAt time.Time
+	status      ConsumerStatus
+	lastSeen    time.Time
+	connectedAt time.Time
 
 	mu sync.RWMutex
 }
 
 // NewConsumer creates a new consumer with the provided metadata.
 func NewConsumer(metadata Metadata) *Consumer {
-	now := time.Now()
-
 	return &Consumer{
-		Metadata:    metadata,
-		Status:      ConsumerConnected,
-		LastSeen:    now,
-		ConnectedAt: now,
+		metadata: metadata,
+		status:   ConsumerDisconnected,
 	}
 }
 
@@ -41,7 +37,7 @@ func (c *Consumer) IsConnected() bool {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 
-	return c.Status == ConsumerConnected
+	return c.status == ConsumerConnected
 }
 
 // SetConnected updates the connection status of the consumer.
@@ -50,12 +46,17 @@ func (c *Consumer) SetConnected(connected bool) {
 	defer c.mu.Unlock()
 
 	if connected {
-		c.Status = ConsumerConnected
-		c.LastSeen = time.Now()
+		if c.status == ConsumerDisconnected {
+			now := time.Now()
+			c.connectedAt = now
+			c.lastSeen = now
+		}
+
+		c.status = ConsumerConnected
 		return
 	}
 
-	c.Status = ConsumerDisconnected
+	c.status = ConsumerDisconnected
 }
 
 // UpdateLastSeen updates the last activity timestamp.
@@ -63,5 +64,65 @@ func (c *Consumer) UpdateLastSeen() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	c.LastSeen = time.Now()
+	c.lastSeen = time.Now()
+}
+
+// GetOffset returns the current consumer offset.
+func (c *Consumer) GetOffset() uint32 {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	return c.metadata.Offset
+}
+
+// UpdateOffset updates the consumer offset.
+func (c *Consumer) UpdateOffset(offset uint32) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.metadata.Offset = offset
+}
+
+// GetClientID returns the consumer's unique identifier.
+func (c *Consumer) GetClientID() string {
+	return c.metadata.ClientID
+}
+
+// GetTopic returns the topic the consumer is subscribed to.
+func (c *Consumer) GetTopic() string {
+	return c.metadata.Topic
+}
+
+// GetPrefix returns the consumer's key prefix.
+func (c *Consumer) GetPrefix() string {
+	return c.metadata.Prefix
+}
+
+// GetMetadata returns a copy of the consumer's metadata.
+func (c *Consumer) GetMetadata() Metadata {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	return c.metadata
+}
+
+// GetLastSeen returns the time of the consumer's last activity.
+func (c *Consumer) GetLastSeen() time.Time {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	return c.lastSeen
+}
+
+// GetConnectedAt returns the time when the consumer connected.
+func (c *Consumer) GetConnectedAt() time.Time {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	return c.connectedAt
+}
+
+// Validate checks whether the consumer's metadata is valid.
+func (c *Consumer) Validate() error {
+	return c.metadata.Validate()
 }
