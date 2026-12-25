@@ -244,3 +244,82 @@ func TestConcurrentGet(t *testing.T) {
 
 	wg.Wait()
 }
+
+func TestAllConsumersEmpty(t *testing.T) {
+	manager := NewConsumerManager()
+
+	consumers := manager.All()
+
+	if consumers == nil {
+		t.Fatal("All() returned nil, want an empty slice")
+	}
+
+	if len(consumers) != 0 {
+		t.Errorf("All() returned %d consumers, want 0", len(consumers))
+	}
+}
+
+func TestAllConsumers(t *testing.T) {
+	manager := NewConsumerManager()
+
+	expected := []*Consumer{
+		createTestConsumer("client_01", "orders"),
+		createTestConsumer("client_02", "payments"),
+		createTestConsumer("client_03", "notifications"),
+	}
+
+	for _, c := range expected {
+		if err := manager.Register(c); err != nil {
+			t.Fatalf("Register() returned unexpected error: %v", err)
+		}
+	}
+
+	actual := manager.All()
+
+	if len(actual) != len(expected) {
+		t.Fatalf("All() returned %d consumers, want %d",
+			len(actual), len(expected))
+	}
+
+	// Build a set of returned consumers to verify their identities.
+	found := make(map[*Consumer]bool)
+
+	for _, c := range actual {
+		found[c] = true
+	}
+
+	for _, c := range expected {
+		if !found[c] {
+			t.Errorf("All() did not return consumer %s", c.GetClientID())
+		}
+	}
+}
+
+func TestAllConsumersAfterUnregister(t *testing.T) {
+	manager := NewConsumerManager()
+
+	first := createTestConsumer("client_01", "orders")
+	second := createTestConsumer("client_02", "payments")
+
+	if err := manager.Register(first); err != nil {
+		t.Fatalf("Register() failed: %v", err)
+	}
+
+	if err := manager.Register(second); err != nil {
+		t.Fatalf("Register() failed: %v", err)
+	}
+
+	if err := manager.Unregister("client_01"); err != nil {
+		t.Fatalf("Unregister() failed: %v", err)
+	}
+
+	consumers := manager.All()
+
+	if len(consumers) != 1 {
+		t.Fatalf("All() returned %d consumers, want 1", len(consumers))
+	}
+
+	if consumers[0] != second {
+		t.Error("All() returned an unexpected consumer")
+	}
+}

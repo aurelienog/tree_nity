@@ -1,6 +1,7 @@
 package consumer
 
 import (
+	"sync"
 	"testing"
 	"time"
 )
@@ -174,4 +175,85 @@ func TestUpdateOffset(t *testing.T) {
 	if got := c.GetOffset(); got != 10 {
 		t.Errorf("GetOffset() = %d, want 10", got)
 	}
+}
+
+func TestUpdateSubscription(t *testing.T) {
+	c := NewConsumer(Metadata{
+		ClientID: "client_01",
+		Topic:    "old_topic",
+		Prefix:   "old",
+		IPCPath:  "/tmp/old_fifo",
+	})
+
+	c.UpdateSubscription("new_topic", "new", "/tmp/new_fifo")
+
+	if got := c.GetTopic(); got != "new_topic" {
+		t.Errorf("GetTopic() = %q, want %q", got, "new_topic")
+	}
+
+	if got := c.GetPrefix(); got != "new" {
+		t.Errorf("GetPrefix() = %q, want %q", got, "new")
+	}
+
+	if got := c.GetIPCPath(); got != "/tmp/new_fifo" {
+		t.Errorf("GetIPCPath() = %q, want %q", got, "/tmp/new_fifo")
+	}
+}
+
+func TestGetMetadataAfterUpdateSubscription(t *testing.T) {
+	c := NewConsumer(Metadata{
+		ClientID: "client_01",
+		Topic:    "old_topic",
+		Prefix:   "old",
+		IPCPath:  "/tmp/old_fifo",
+	})
+
+	c.UpdateSubscription("new_topic", "new", "/tmp/new_fifo")
+
+	got := c.GetMetadata()
+
+	if got.Topic != "new_topic" {
+		t.Errorf("Metadata.Topic = %q, want %q", got.Topic, "new_topic")
+	}
+
+	if got.Prefix != "new" {
+		t.Errorf("Metadata.Prefix = %q, want %q", got.Prefix, "new")
+	}
+
+	if got.IPCPath != "/tmp/new_fifo" {
+		t.Errorf("Metadata.IPCPath = %q, want %q", got.IPCPath, "/tmp/new_fifo")
+	}
+}
+
+func TestUpdateSubscriptionConcurrentAccess(t *testing.T) {
+	c := NewConsumer(Metadata{
+		ClientID: "client_01",
+		Topic:    "topic",
+		Prefix:   "prefix",
+		IPCPath:  "/tmp/fifo",
+	})
+
+	var wg sync.WaitGroup
+
+	for i := 0; i < 10; i++ {
+		wg.Add(1)
+
+		go func(i int) {
+			defer wg.Done()
+
+			c.UpdateSubscription(
+				"topic",
+				"prefix",
+				"/tmp/fifo",
+			)
+
+			c.GetMetadata()
+			c.GetTopic()
+			c.GetPrefix()
+			c.GetIPCPath()
+			c.GetClientID()
+		}(i)
+	}
+
+	wg.Wait()
 }

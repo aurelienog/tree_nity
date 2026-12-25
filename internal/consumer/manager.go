@@ -90,3 +90,25 @@ func (m *ConsumerManager) Count() int {
 
 	return m.consumers.Size
 }
+
+// All returns all registered consumers.
+func (m *ConsumerManager) All() []*Consumer {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	consumers := make([]*Consumer, 0, m.consumers.Size)
+
+	for _, bucket := range m.consumers.Buckets {
+		current := bucket
+
+		for current != nil {
+			if c, ok := current.Value.(*Consumer); ok {
+				consumers = append(consumers, c)
+			}
+
+			current = current.Next
+		}
+	}
+
+	return consumers
+}
