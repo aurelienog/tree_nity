@@ -1,0 +1,19 @@
+package client
+
+import "errors"
+
+var (
+	ErrMissingIPCIdentifier = errors.New("missing IPC identifier")
+	ErrInvalidCommand       = errors.New("invalid command")
+	ErrUnsupportedCommand   = errors.New("unsupported command")
+)
+
+// ServerError represents an error returned by the server.
+type ServerError struct {
+	ExitCode uint8
+	Message  string
+}
+
+func (e *ServerError) Error() string {
+	return e.Message
+}
