@@ -7,7 +7,6 @@ import (
 
 	"tree_nity/internal/client"
 	"tree_nity/internal/config"
-	"tree_nity/internal/ipc"
 )
 
 func main() {
@@ -46,12 +45,8 @@ func getExitCode(err error) int {
 		return int(serverErr.ExitCode)
 	}
 
-	if errors.Is(err, ipc.ErrServerDisconnected) {
+	if errors.Is(err, client.ErrServerDisconnected) {
 		return config.ExitIPCError
-	}
-
-	if errors.Is(err, ipc.ErrInvalidIPC) {
-		return config.ExitGeneralError
 	}
 
 	return config.ExitGeneralError
