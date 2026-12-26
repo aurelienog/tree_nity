@@ -137,6 +137,9 @@ func (c *Consumer) GetConnectedAt() time.Time {
 
 // Validate checks whether the consumer's metadata is valid.
 func (c *Consumer) Validate() error {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
 	return c.metadata.Validate()
 }
 
