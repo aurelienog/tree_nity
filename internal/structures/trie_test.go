@@ -1,6 +1,7 @@
 package structures
 
 import (
+	"fmt"
 	"reflect"
 	"testing"
 )
@@ -331,5 +332,48 @@ func TestDeleteNonExistentClient(t *testing.T) {
 
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("Match() = %v, want %v", got, want)
+	}
+}
+
+func TestTrieLargeScale(t *testing.T) {
+	trie := NewTrie()
+
+	const total = 1000
+	for i := 0; i < total; i++ {
+		prefix := fmt.Sprintf("service.%04d.event", i)
+		clientID := fmt.Sprintf("client_%04d", i)
+		trie.Insert([]byte(prefix), clientID)
+	}
+	trie.Insert([]byte{}, "wildcard_all")
+
+	// Exact and prefix match on the last inserted entry + wildcard
+	got := trie.Match([]byte("service.0999.event.created"))
+	want := []string{"wildcard_all", "client_0999"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("Match(large-scale) = %v, want %v", got, want)
+	}
+
+	// Non-matching key should return ONLY wildcard
+	got = trie.Match([]byte("unknown.topic.key"))
+	want = []string{"wildcard_all"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("Match(unmatched) = %v, want %v", got, want)
+	}
+
+	// Delete half of the entries and verify remaining ones still match
+	for i := 0; i < total/2; i++ {
+		prefix := fmt.Sprintf("service.%04d.event", i)
+		clientID := fmt.Sprintf("client_%04d", i)
+		trie.Delete([]byte(prefix), clientID)
+	}
+
+	got = trie.Match([]byte("service.0001.event.x"))
+	if !reflect.DeepEqual(got, []string{"wildcard_all"}) {
+		t.Fatalf("deleted entry still matched: %v", got)
+	}
+
+	got = trie.Match([]byte("service.0750.event.x"))
+	if !reflect.DeepEqual(got, []string{"wildcard_all", "client_0750"}) {
+		t.Fatalf("remaining entry failed to match: %v", got)
 	}
 }
