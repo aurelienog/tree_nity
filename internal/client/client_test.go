@@ -2,6 +2,7 @@ package client
 
 import (
 	"errors"
+	"os"
 	"testing"
 
 	"tree_nity/internal/ipc"
@@ -66,5 +67,31 @@ func TestCheckResponseError(t *testing.T) {
 
 	if serverErr.Message != "topic not found" {
 		t.Errorf("expected message 'topic not found', got %q", serverErr.Message)
+	}
+}
+
+func TestSendRequestInvalidIPCPath(t *testing.T) {
+	c := NewClient(t.TempDir() + "/missing.fifo")
+
+	_, err := c.sendRequest(ipc.Request{Op: ipc.OpList})
+
+	if !errors.Is(err, ErrInvalidIPC) {
+		t.Errorf("expected ErrInvalidIPC, got %v", err)
+	}
+}
+
+func TestSendRequestInvalidIPCFile(t *testing.T) {
+	path := t.TempDir() + "/not-a-fifo"
+
+	if err := os.WriteFile(path, []byte("test"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	c := NewClient(path)
+
+	_, err := c.sendRequest(ipc.Request{Op: ipc.OpList})
+
+	if !errors.Is(err, ErrInvalidIPC) {
+		t.Errorf("expected ErrInvalidIPC, got %v", err)
 	}
 }
