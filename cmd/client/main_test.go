@@ -34,6 +34,11 @@ func TestGetExitCode(t *testing.T) {
 			err:      errors.New("unexpected error"),
 			expected: config.ExitGeneralError,
 		},
+		{
+			name:     "invalid IPC identifier",
+			err:      client.ErrInvalidIPC,
+			expected: config.ExitGeneralError,
+		},
 	}
 
 	for _, tt := range tests {

@@ -1,6 +1,14 @@
 package client
 
-import "github.com/spf13/cobra"
+import (
+	"errors"
+	"os"
+	"regexp"
+
+	"github.com/spf13/cobra"
+)
+
+var nameRegex = regexp.MustCompile(`^[a-zA-Z0-9_.-]{1,32}$`)
 
 // Command represents a parsed CLI command.
 type Command struct {
@@ -8,6 +16,7 @@ type Command struct {
 	Name          string
 	Topic         string
 	ClientID      string
+	Raw           bool
 }
 
 // ParseArgs parses CLI arguments and returns a Command.
@@ -30,10 +39,14 @@ func ParseArgs(args []string) (*Command, error) {
 		},
 	}
 
+	rootCmd.SetOut(os.Stderr)
+	rootCmd.SetErr(os.Stderr)
+
 	rootCmd.AddCommand(
 		newCreateCommand(command),
 		newListCommand(command),
 		newInfoCommand(command),
+		newProduceCommand(command),
 	)
 
 	// The first argument is the IPC identifier.
@@ -53,6 +66,10 @@ func newCreateCommand(command *Command) *cobra.Command {
 		Short: "Create a topic",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if !validateName(args[0]) {
+				return errors.New("invalid topic name")
+			}
+
 			command.Name = "create"
 			command.Topic = args[0]
 			return nil
@@ -78,9 +95,38 @@ func newInfoCommand(command *Command) *cobra.Command {
 		Short: "Get subscriber information",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if !validateName(args[0]) {
+				return errors.New("invalid client ID")
+			}
+
 			command.Name = "info"
 			command.ClientID = args[0]
 			return nil
 		},
 	}
+}
+
+func newProduceCommand(command *Command) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "produce <topic_name>",
+		Short: "Produce messages to a topic",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if !validateName(args[0]) {
+				return errors.New("invalid topic name")
+			}
+
+			command.Name = "produce"
+			command.Topic = args[0]
+			return nil
+		},
+	}
+
+	cmd.Flags().BoolVar(&command.Raw, "raw", false, "Read messages in raw binary format")
+
+	return cmd
+}
+
+func validateName(name string) bool {
+	return nameRegex.MatchString(name)
 }

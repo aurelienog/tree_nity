@@ -2,6 +2,7 @@ package client
 
 import (
 	"errors"
+	"os"
 	"tree_nity/internal/ipc"
 )
 
@@ -32,6 +33,9 @@ func (c *Client) Execute(command *Command) (string, error) {
 
 	case "info":
 		return c.getConsumerInfo(command.ClientID)
+
+	case "produce":
+		return "", c.produce(command.Topic, command.Raw, os.Stdin)
 
 	default:
 		return "", ErrUnsupportedCommand
@@ -100,11 +104,11 @@ func (c *Client) sendRequest(req ipc.Request) (ipc.Response, error) {
 
 	response, err := replyChannel.Call(c.ipcIdentifier, req, 0)
 	if err != nil {
-		if errors.Is(err, ipc.ErrServerDisconnected) {
-			return ipc.Response{}, ErrServerDisconnected
+		if errors.Is(err, ipc.ErrInvalidIPC) {
+			return ipc.Response{}, ErrInvalidIPC
 		}
 
-		return ipc.Response{}, ErrClientIPC
+		return ipc.Response{}, ErrServerDisconnected
 	}
 
 	return response, nil

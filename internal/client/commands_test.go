@@ -99,3 +99,65 @@ func TestParseUnknownCommand(t *testing.T) {
 		t.Fatal("expected error for unknown command")
 	}
 }
+
+func TestParseProduceCommand(t *testing.T) {
+	args := []string{"/tmp/treenity", "produce", "orders"}
+
+	command, err := ParseArgs(args)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if command.Name != "produce" {
+		t.Errorf("expected command produce, got %s", command.Name)
+	}
+
+	if command.Topic != "orders" {
+		t.Errorf("expected topic orders, got %s", command.Topic)
+	}
+
+	if command.Raw {
+		t.Error("expected Raw to be false")
+	}
+}
+
+func TestParseProduceRawCommand(t *testing.T) {
+	args := []string{"/tmp/treenity", "produce", "orders", "--raw"}
+
+	command, err := ParseArgs(args)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if !command.Raw {
+		t.Error("expected Raw to be true")
+	}
+
+	if command.Name != "produce" {
+		t.Errorf("expected command produce, got %s", command.Name)
+	}
+}
+
+func TestParseProduceMissingTopic(t *testing.T) {
+	_, err := ParseArgs([]string{"/tmp/treenity", "produce"})
+
+	if err == nil {
+		t.Fatal("expected error when topic name is missing")
+	}
+}
+
+func TestParseCreateInvalidTopic(t *testing.T) {
+	_, err := ParseArgs([]string{"/tmp/treenity", "create", "orders@"})
+
+	if err == nil {
+		t.Fatal("expected error for invalid topic name")
+	}
+}
+
+func TestParseInfoInvalidClientID(t *testing.T) {
+	_, err := ParseArgs([]string{"/tmp/treenity", "info", "client@01"})
+
+	if err == nil {
+		t.Fatal("expected error for invalid client ID")
+	}
+}
