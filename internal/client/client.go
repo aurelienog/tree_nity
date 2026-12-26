@@ -1,6 +1,9 @@
 package client
 
-import "tree_nity/internal/ipc"
+import (
+	"errors"
+	"tree_nity/internal/ipc"
+)
 
 // Client represents the message queue client.
 type Client struct {
@@ -91,11 +94,20 @@ func (c *Client) getConsumerInfo(clientID string) (string, error) {
 func (c *Client) sendRequest(req ipc.Request) (ipc.Response, error) {
 	replyChannel, err := ipc.NewReplyChannel()
 	if err != nil {
-		return ipc.Response{}, err
+		return ipc.Response{}, ErrClientIPC
 	}
 	defer replyChannel.Close()
 
-	return replyChannel.Call(c.ipcIdentifier, req, 0)
+	response, err := replyChannel.Call(c.ipcIdentifier, req, 0)
+	if err != nil {
+		if errors.Is(err, ipc.ErrServerDisconnected) {
+			return ipc.Response{}, ErrServerDisconnected
+		}
+
+		return ipc.Response{}, ErrClientIPC
+	}
+
+	return response, nil
 }
 
 func checkResponse(response ipc.Response) error {

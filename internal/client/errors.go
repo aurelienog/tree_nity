@@ -6,6 +6,9 @@ var (
 	ErrMissingIPCIdentifier = errors.New("missing IPC identifier")
 	ErrInvalidCommand       = errors.New("invalid command")
 	ErrUnsupportedCommand   = errors.New("unsupported command")
+
+	ErrClientIPC          = errors.New("IPC communication failed")
+	ErrServerDisconnected = errors.New("server disconnected")
 )
 
 // ServerError represents an error returned by the server.
