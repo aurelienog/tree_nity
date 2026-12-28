@@ -2,11 +2,10 @@ package client
 
 import (
 	"context"
-	"encoding/binary"
 	"errors"
 	"fmt"
-	"io"
 	"os"
+	"tree_nity/internal/message"
 
 	"tree_nity/internal/ipc"
 )
@@ -46,6 +45,10 @@ func (c *Client) subscribe(ctx context.Context, command *Command) error {
 	}
 	defer fifo.Close()
 
+	if _, err := fmt.Fprintf(os.Stdout, "subscribed to %s\n", command.Topic); err != nil {
+		return err
+	}
+
 	done := make(chan struct{})
 	defer close(done)
 
@@ -76,9 +79,6 @@ func (c *Client) readMessages(
 	for {
 		packet, err := ipc.ReadConsumerPacket(fifo)
 		if err != nil {
-			if errors.Is(err, io.EOF) {
-				return ErrServerDisconnected
-			}
 			return ErrServerDisconnected
 		}
 
@@ -120,31 +120,17 @@ func (c *Client) disconnect(command *Command) error {
 }
 
 func (c *Client) printMessage(packet ipc.ConsumerPacket, raw bool) error {
+	msg := message.Message{
+		Offset: packet.Offset,
+		Key:    packet.Key,
+		Value:  packet.Value,
+	}
+
 	if !raw {
-		_, err := fmt.Fprintf(
-			os.Stdout,
-			"%s:%s\n",
-			packet.Key,
-			packet.Value,
-		)
-		return err
+		return message.WriteTextRecord(os.Stdout, msg)
 	}
 
-	// RAW: [key size][key][value size][value]
-	if err := binary.Write(os.Stdout, binary.LittleEndian, uint32(len(packet.Key))); err != nil {
-		return err
-	}
-
-	if _, err := os.Stdout.Write(packet.Key); err != nil {
-		return err
-	}
-
-	if err := binary.Write(os.Stdout, binary.LittleEndian, uint32(len(packet.Value))); err != nil {
-		return err
-	}
-
-	_, err := os.Stdout.Write(packet.Value)
-	return err
+	return message.WriteRawConsumerRecord(os.Stdout, msg)
 }
 
 func (c *Client) acknowledge(command *Command, messageOffset uint32) error {

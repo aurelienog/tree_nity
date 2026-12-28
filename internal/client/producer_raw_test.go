@@ -111,8 +111,8 @@ func TestReadRawMessageIncompleteKeySize(t *testing.T) {
 
 	_, _, err := readRawMessage(input)
 
-	if !errors.Is(err, io.ErrUnexpectedEOF) {
-		t.Fatalf("expected io.ErrUnexpectedEOF, got: %v", err)
+	if !errors.Is(err, ErrIncompleteRawMessage) {
+		t.Fatalf("expected io.ErrIncompleteRawMessage, got: %v", err)
 	}
 }
 
@@ -124,8 +124,8 @@ func TestReadRawMessageIncompleteKey(t *testing.T) {
 
 	_, _, err := readRawMessage(&buffer)
 
-	if !errors.Is(err, io.ErrUnexpectedEOF) {
-		t.Fatalf("expected io.ErrUnexpectedEOF, got: %v", err)
+	if !errors.Is(err, ErrIncompleteRawMessage) {
+		t.Fatalf("expected io.ErrIncompleteRawMessage, got: %v", err)
 	}
 }
 
@@ -138,8 +138,8 @@ func TestReadRawMessageIncompleteValueSize(t *testing.T) {
 
 	_, _, err := readRawMessage(&buffer)
 
-	if !errors.Is(err, io.ErrUnexpectedEOF) {
-		t.Errorf("expected io.ErrUnexpectedEOF, got %v", err)
+	if !errors.Is(err, ErrIncompleteRawMessage) {
+		t.Errorf("expected io.ErrIncompleteRawMessage, got %v", err)
 	}
 }
 
@@ -153,8 +153,8 @@ func TestReadRawMessageIncompleteValue(t *testing.T) {
 
 	_, _, err := readRawMessage(&buffer)
 
-	if !errors.Is(err, io.ErrUnexpectedEOF) {
-		t.Errorf("expected io.ErrUnexpectedEOF, got %v", err)
+	if !errors.Is(err, ErrIncompleteRawMessage) {
+		t.Errorf("expected io.ErrIncompleteRawMessage, got %v", err)
 	}
 }
 
