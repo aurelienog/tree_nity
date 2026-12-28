@@ -161,3 +161,169 @@ func TestParseInfoInvalidClientID(t *testing.T) {
 		t.Fatal("expected error for invalid client ID")
 	}
 }
+
+func TestParseSubscribeCommand(t *testing.T) {
+	args := []string{"/tmp/treenity", "subscribe", "orders", "client_01"}
+
+	command, err := ParseArgs(args)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if command.Name != "subscribe" {
+		t.Errorf("expected command subscribe, got %s", command.Name)
+	}
+
+	if command.Topic != "orders" {
+		t.Errorf("expected topic orders, got %s", command.Topic)
+	}
+
+	if command.ClientID != "client_01" {
+		t.Errorf("expected client ID client_01, got %s", command.ClientID)
+	}
+
+	if command.Offset != nil {
+		t.Errorf("expected nil offset, got %d", *command.Offset)
+	}
+
+	if command.Prefix != "" {
+		t.Errorf("expected empty prefix, got %q", command.Prefix)
+	}
+
+	if command.Raw {
+		t.Error("expected Raw to be false")
+	}
+}
+
+func TestParseSubscribePrefix(t *testing.T) {
+	args := []string{
+		"/tmp/treenity", "subscribe", "orders", "client_01",
+		"--prefix", "order.",
+	}
+
+	command, err := ParseArgs(args)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if command.Prefix != "order." {
+		t.Errorf("expected prefix order., got %q", command.Prefix)
+	}
+}
+
+func TestParseSubscribeOffset(t *testing.T) {
+	args := []string{
+		"/tmp/treenity", "subscribe", "orders", "client_01",
+		"--offset", "10",
+	}
+
+	command, err := ParseArgs(args)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if command.Offset == nil || *command.Offset != 10 {
+		t.Errorf("expected offset 10, got %v", command.Offset)
+	}
+}
+
+func TestParseSubscribeOffsetZero(t *testing.T) {
+	args := []string{
+		"/tmp/treenity", "subscribe", "orders", "client_01",
+		"--offset", "0",
+	}
+
+	command, err := ParseArgs(args)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if command.Offset == nil {
+		t.Fatal("expected offset pointer, got nil")
+	}
+
+	if *command.Offset != 0 {
+		t.Errorf("expected offset 0, got %d", *command.Offset)
+	}
+}
+
+func TestParseSubscribeRaw(t *testing.T) {
+	args := []string{
+		"/tmp/treenity", "subscribe", "orders", "client_01", "--raw",
+	}
+
+	command, err := ParseArgs(args)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if !command.Raw {
+		t.Error("expected Raw to be true")
+	}
+}
+
+func TestParseSubscribeAllFlags(t *testing.T) {
+	args := []string{
+		"/tmp/treenity", "subscribe", "orders", "client_01",
+		"--prefix", "order.",
+		"--offset", "5",
+		"--raw",
+	}
+
+	command, err := ParseArgs(args)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if command.Prefix != "order." {
+		t.Errorf("expected prefix order., got %q", command.Prefix)
+	}
+
+	if command.Offset == nil || *command.Offset != 5 {
+		t.Errorf("expected offset 5, got %v", command.Offset)
+	}
+
+	if !command.Raw {
+		t.Error("expected Raw to be true")
+	}
+}
+
+func TestParseSubscribeMissingTopic(t *testing.T) {
+	_, err := ParseArgs([]string{
+		"/tmp/treenity", "subscribe", "client_01",
+	})
+
+	if err == nil {
+		t.Fatal("expected error when topic name is missing")
+	}
+}
+
+func TestParseSubscribeMissingClientID(t *testing.T) {
+	_, err := ParseArgs([]string{
+		"/tmp/treenity", "subscribe", "orders",
+	})
+
+	if err == nil {
+		t.Fatal("expected error when client ID is missing")
+	}
+}
+
+func TestParseSubscribeInvalidTopic(t *testing.T) {
+	_, err := ParseArgs([]string{
+		"/tmp/treenity", "subscribe", "orders@", "client_01",
+	})
+
+	if err == nil {
+		t.Fatal("expected error for invalid topic name")
+	}
+}
+
+func TestParseSubscribeInvalidClientID(t *testing.T) {
+	_, err := ParseArgs([]string{
+		"/tmp/treenity", "subscribe", "orders", "client@01",
+	})
+
+	if err == nil {
+		t.Fatal("expected error for invalid client ID")
+	}
+}
