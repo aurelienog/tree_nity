@@ -13,6 +13,10 @@ import (
 )
 
 func (c *Client) produce(topic string, raw bool, input io.Reader) error {
+	if err := c.checkTopicExists(topic); err != nil {
+		return err
+	}
+
 	if raw {
 		return c.produceRaw(topic, input)
 	}
@@ -134,4 +138,16 @@ func (c *Client) sendMessage(topic string, key, value []byte) error {
 	}
 
 	return checkResponse(response)
+}
+
+func (c *Client) checkTopicExists(topic string) error {
+	resp, err := c.sendRequest(ipc.Request{
+		Op:    ipc.OpTopicExists,
+		Topic: topic,
+	})
+	if err != nil {
+		return err
+	}
+
+	return checkResponse(resp)
 }
