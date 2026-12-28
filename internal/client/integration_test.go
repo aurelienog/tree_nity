@@ -1,13 +1,14 @@
 package client
 
 import (
+	"context"
 	"testing"
 	"time"
 
 	"tree_nity/internal/server"
 )
 
-func startTestServer(t *testing.T) *Client {
+func startTestServer(t *testing.T) (*Client, *server.Server) {
 	t.Helper()
 
 	dir := t.TempDir()
@@ -38,18 +39,18 @@ func startTestServer(t *testing.T) *Client {
 		}
 	})
 
-	return NewClient(srv.IPCPath())
+	return NewClient(srv.IPCPath()), srv
 }
 
 func TestCreateTopicIntegration(t *testing.T) {
-	c := startTestServer(t)
+	c, _ := startTestServer(t)
 
 	command := &Command{
 		Name:  "create",
 		Topic: "news",
 	}
 
-	result, err := c.Execute(command)
+	result, err := c.Execute(context.Background(), command)
 	if err != nil {
 		t.Fatalf("expected no error, got %v", err)
 	}
@@ -60,13 +61,13 @@ func TestCreateTopicIntegration(t *testing.T) {
 }
 
 func TestListTopicsIntegration(t *testing.T) {
-	c := startTestServer(t)
+	c, _ := startTestServer(t)
 
 	// Create topics through the client.
 	topics := []string{"news", "sports"}
 
 	for _, name := range topics {
-		_, err := c.Execute(&Command{
+		_, err := c.Execute(context.Background(), &Command{
 			Name:  "create",
 			Topic: name,
 		})
@@ -76,7 +77,7 @@ func TestListTopicsIntegration(t *testing.T) {
 	}
 
 	// Retrieve the topic list.
-	result, err := c.Execute(&Command{
+	result, err := c.Execute(context.Background(), &Command{
 		Name: "list",
 	})
 	if err != nil {
@@ -90,10 +91,10 @@ func TestListTopicsIntegration(t *testing.T) {
 }
 
 func TestGetConsumerInfoIntegration(t *testing.T) {
-	c := startTestServer(t)
+	c, _ := startTestServer(t)
 
 	// Request information about a consumer that does not exist.
-	_, err := c.Execute(&Command{
+	_, err := c.Execute(context.Background(), &Command{
 		Name:     "info",
 		ClientID: "consumer1",
 	})

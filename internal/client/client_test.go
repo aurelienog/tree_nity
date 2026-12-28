@@ -1,6 +1,7 @@
 package client
 
 import (
+	"context"
 	"errors"
 	"os"
 	"testing"
@@ -11,7 +12,7 @@ import (
 func TestExecuteNilCommand(t *testing.T) {
 	c := NewClient("test")
 
-	_, err := c.Execute(nil)
+	_, err := c.Execute(context.Background(), nil)
 
 	if !errors.Is(err, ErrInvalidCommand) {
 		t.Errorf("expected ErrInvalidCommand, got %v", err)
@@ -25,7 +26,7 @@ func TestExecuteUnsupportedCommand(t *testing.T) {
 		Name: "unknown",
 	}
 
-	_, err := c.Execute(command)
+	_, err := c.Execute(context.Background(), command)
 
 	if !errors.Is(err, ErrUnsupportedCommand) {
 		t.Errorf("expected ErrUnsupportedCommand, got %v", err)

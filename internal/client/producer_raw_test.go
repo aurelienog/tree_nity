@@ -2,6 +2,7 @@ package client
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"errors"
 	"io"
@@ -186,9 +187,9 @@ func TestReadRawMessageMultipleMessages(t *testing.T) {
 }
 
 func TestProduceRawIntegration(t *testing.T) {
-	c := startTestServer(t)
+	c, _ := startTestServer(t)
 
-	if _, err := c.Execute(&Command{Name: "create", Topic: "orders"}); err != nil {
+	if _, err := c.Execute(context.Background(), &Command{Name: "create", Topic: "orders"}); err != nil {
 		t.Fatalf("failed to create topic: %v", err)
 	}
 
@@ -202,9 +203,9 @@ func TestProduceRawIntegration(t *testing.T) {
 }
 
 func TestProduceRawMultipleMessages(t *testing.T) {
-	c := startTestServer(t)
+	c, _ := startTestServer(t)
 
-	if _, err := c.Execute(&Command{Name: "create", Topic: "orders"}); err != nil {
+	if _, err := c.Execute(context.Background(), &Command{Name: "create", Topic: "orders"}); err != nil {
 		t.Fatalf("failed to create topic: %v", err)
 	}
 

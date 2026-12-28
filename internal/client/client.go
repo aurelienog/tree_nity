@@ -1,8 +1,10 @@
 package client
 
 import (
+	"context"
 	"errors"
 	"os"
+
 	"tree_nity/internal/ipc"
 )
 
@@ -19,7 +21,7 @@ func NewClient(ipcIdentifier string) *Client {
 }
 
 // Execute runs the requested command.
-func (c *Client) Execute(command *Command) (string, error) {
+func (c *Client) Execute(ctx context.Context, command *Command) (string, error) {
 	if command == nil {
 		return "", ErrInvalidCommand
 	}
@@ -36,6 +38,9 @@ func (c *Client) Execute(command *Command) (string, error) {
 
 	case "produce":
 		return "", c.produce(command.Topic, command.Raw, os.Stdin)
+
+	case "subscribe":
+		return "", c.subscribe(ctx, command)
 
 	default:
 		return "", ErrUnsupportedCommand
@@ -120,6 +125,18 @@ func checkResponse(response ipc.Response) error {
 			ExitCode: response.ExitCode,
 			Message:  response.ErrMsg,
 		}
+	}
+
+	return nil
+}
+
+func (c *Client) sendOneWayRequest(req ipc.Request) error {
+	err := ipc.SendRequest(c.ipcIdentifier, req)
+	if err != nil {
+		if errors.Is(err, ipc.ErrInvalidIPC) {
+			return ErrInvalidIPC
+		}
+		return ErrServerDisconnected
 	}
 
 	return nil
