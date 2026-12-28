@@ -194,6 +194,16 @@ func (s *Server) handleSubscribe(req ipc.Request) {
 
 	s.subMu.Lock()
 
+	// Re-check shuttingDown under subMu so wg.Add(1) can never race with wg.Wait().
+	if s.isShuttingDown() {
+		s.subMu.Unlock()
+		s.reply(req.ReplyPath, ipc.Response{
+			ExitCode: config.ExitIPCError,
+			ErrMsg:   "server is shutting down",
+		})
+		return
+	}
+
 	var c *consumer.Consumer
 	var startOffset uint32
 	consumerPath := s.consumerIPCPath(req.ClientID)
@@ -292,6 +302,8 @@ func (s *Server) handleSubscribe(req ipc.Request) {
 	pm := s.ensurePrefixManager(req.Topic)
 	_ = pm.Register(req.Prefix, req.ClientID)
 
+	// Register replay goroutine with WaitGroup BEFORE releasing subMu.
+	s.wg.Add(1)
 	s.subMu.Unlock()
 
 	// Respond to client BEFORE draining replay messages so the client can open its Consumer FIFO.
@@ -302,7 +314,6 @@ func (s *Server) handleSubscribe(req ipc.Request) {
 	})
 
 	// Deliver historical messages matching the prefix in strict offset order.
-	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
 		defer sess.mu.Unlock()

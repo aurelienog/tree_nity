@@ -21,7 +21,11 @@ func (s *Server) Shutdown() {
 // ShutdownWithTimeout performs graceful shutdown with a custom ACK wait timeout (useful for tests).
 func (s *Server) ShutdownWithTimeout(timeout time.Duration) {
 	s.shutdownOnce.Do(func() {
+		// Set shuttingDown under subMu so no in-flight handleSubscribe can race wg.Add(1) with wg.Wait().
+		s.subMu.Lock()
 		atomic.StoreInt32(&s.shuttingDown, 1)
+		s.subMu.Unlock()
+
 		s.cancel()
 
 		// Stop all topic workers so no new deliveries start during shutdown.
