@@ -3,6 +3,7 @@ package client
 import (
 	"bytes"
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -139,5 +140,19 @@ func TestProduceTextInvalidMessage(t *testing.T) {
 
 	if !strings.Contains(err.Error(), "expected key:body") {
 		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestSendMessageMapsRemovedFIFOToServerDisconnected(t *testing.T) {
+	c := NewClient(t.TempDir() + "/removed.server.fifo")
+
+	// Before producing, checkTopicExists must still report ErrInvalidIPC (exit code 1).
+	if err := c.checkTopicExists("orders"); !errors.Is(err, ErrInvalidIPC) {
+		t.Fatalf("checkTopicExists() err = %v, want %v", err, ErrInvalidIPC)
+	}
+
+	// Once producing has started, a vanished server FIFO means the server shut down (exit code 3).
+	if err := c.sendMessage("orders", []byte("k"), []byte("v")); !errors.Is(err, ErrServerDisconnected) {
+		t.Fatalf("sendMessage() err = %v, want %v", err, ErrServerDisconnected)
 	}
 }
