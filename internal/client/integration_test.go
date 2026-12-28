@@ -7,7 +7,7 @@ import (
 	"tree_nity/internal/server"
 )
 
-func startTestServer(t *testing.T) *Client {
+func startTestServer(t *testing.T) (*Client, *server.Server) {
 	t.Helper()
 
 	dir := t.TempDir()
@@ -38,11 +38,11 @@ func startTestServer(t *testing.T) *Client {
 		}
 	})
 
-	return NewClient(srv.IPCPath())
+	return NewClient(srv.IPCPath()), srv
 }
 
 func TestCreateTopicIntegration(t *testing.T) {
-	c := startTestServer(t)
+	c, _ := startTestServer(t)
 
 	command := &Command{
 		Name:  "create",
@@ -60,7 +60,7 @@ func TestCreateTopicIntegration(t *testing.T) {
 }
 
 func TestListTopicsIntegration(t *testing.T) {
-	c := startTestServer(t)
+	c, _ := startTestServer(t)
 
 	// Create topics through the client.
 	topics := []string{"news", "sports"}
@@ -90,7 +90,7 @@ func TestListTopicsIntegration(t *testing.T) {
 }
 
 func TestGetConsumerInfoIntegration(t *testing.T) {
-	c := startTestServer(t)
+	c, _ := startTestServer(t)
 
 	// Request information about a consumer that does not exist.
 	_, err := c.Execute(&Command{

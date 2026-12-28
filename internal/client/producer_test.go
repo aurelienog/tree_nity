@@ -77,7 +77,7 @@ func TestParseTextMessage(t *testing.T) {
 }
 
 func TestProduceTextIntegration(t *testing.T) {
-	c := startTestServer(t)
+	c, _ := startTestServer(t)
 
 	input := strings.NewReader(
 		"user:Alice\norder:Order created\n",

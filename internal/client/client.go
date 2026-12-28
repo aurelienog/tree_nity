@@ -37,6 +37,9 @@ func (c *Client) Execute(command *Command) (string, error) {
 	case "produce":
 		return "", c.produce(command.Topic, command.Raw, os.Stdin)
 
+	case "subscribe":
+		return "", c.subscribe(command)
+
 	default:
 		return "", ErrUnsupportedCommand
 	}
@@ -120,6 +123,18 @@ func checkResponse(response ipc.Response) error {
 			ExitCode: response.ExitCode,
 			Message:  response.ErrMsg,
 		}
+	}
+
+	return nil
+}
+
+func (c *Client) sendOneWayRequest(req ipc.Request) error {
+	err := ipc.SendRequest(c.ipcIdentifier, req)
+	if err != nil {
+		if errors.Is(err, ipc.ErrInvalidIPC) {
+			return ErrInvalidIPC
+		}
+		return ErrServerDisconnected
 	}
 
 	return nil
