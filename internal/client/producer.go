@@ -101,6 +101,9 @@ func (c *Client) sendMessage(topic string, key, value []byte) error {
 		Value: value,
 	})
 	if err != nil {
+		if errors.Is(err, ErrInvalidIPC) {
+			return ErrServerDisconnected
+		}
 		return err
 	}
 
