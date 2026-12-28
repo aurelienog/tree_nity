@@ -1,6 +1,7 @@
 package client
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -49,7 +50,7 @@ func TestCreateTopicIntegration(t *testing.T) {
 		Topic: "news",
 	}
 
-	result, err := c.Execute(command)
+	result, err := c.Execute(context.Background(), command)
 	if err != nil {
 		t.Fatalf("expected no error, got %v", err)
 	}
@@ -66,7 +67,7 @@ func TestListTopicsIntegration(t *testing.T) {
 	topics := []string{"news", "sports"}
 
 	for _, name := range topics {
-		_, err := c.Execute(&Command{
+		_, err := c.Execute(context.Background(), &Command{
 			Name:  "create",
 			Topic: name,
 		})
@@ -76,7 +77,7 @@ func TestListTopicsIntegration(t *testing.T) {
 	}
 
 	// Retrieve the topic list.
-	result, err := c.Execute(&Command{
+	result, err := c.Execute(context.Background(), &Command{
 		Name: "list",
 	})
 	if err != nil {
@@ -93,7 +94,7 @@ func TestGetConsumerInfoIntegration(t *testing.T) {
 	c, _ := startTestServer(t)
 
 	// Request information about a consumer that does not exist.
-	_, err := c.Execute(&Command{
+	_, err := c.Execute(context.Background(), &Command{
 		Name:     "info",
 		ClientID: "consumer1",
 	})

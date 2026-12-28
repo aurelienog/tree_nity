@@ -1,6 +1,7 @@
 package client
 
 import (
+	"context"
 	"encoding/json"
 	"testing"
 	"time"
@@ -13,7 +14,7 @@ func TestSubscribeReceivesMessageAndAcks(t *testing.T) {
 	client, srv := startTestServer(t)
 
 	// 1. Crear topic.
-	_, err := client.Execute(&Command{
+	_, err := client.Execute(context.Background(), &Command{
 		Name:  "create",
 		Topic: "events",
 	})
@@ -36,7 +37,7 @@ func TestSubscribeReceivesMessageAndAcks(t *testing.T) {
 	subscribeDone := make(chan error, 1)
 
 	go func() {
-		_, err := client.Execute(&Command{
+		_, err := client.Execute(context.Background(), &Command{
 			Name:     "subscribe",
 			Topic:    "events",
 			ClientID: "consumer1",
@@ -95,7 +96,7 @@ func TestSubscribeReceivesMessageAndAcks(t *testing.T) {
 func createTestTopic(t *testing.T, client *Client, topic string) {
 	t.Helper()
 
-	_, err := client.Execute(&Command{
+	_, err := client.Execute(context.Background(), &Command{
 		Name:  "create",
 		Topic: topic,
 	})
@@ -152,7 +153,7 @@ func TestSubscribeWithMatchingPrefix(t *testing.T) {
 	done := make(chan error, 1)
 
 	go func() {
-		_, err := client.Execute(&Command{
+		_, err := client.Execute(context.Background(), &Command{
 			Name:     "subscribe",
 			Topic:    "events",
 			ClientID: "consumer1",
@@ -184,7 +185,7 @@ func TestSubscribeWithNonMatchingPrefix(t *testing.T) {
 	done := make(chan error, 1)
 
 	go func() {
-		_, err := client.Execute(&Command{
+		_, err := client.Execute(context.Background(), &Command{
 			Name:     "subscribe",
 			Topic:    "events",
 			ClientID: "consumer1",
@@ -253,7 +254,7 @@ func TestSubscribeWithEmptyPrefix(t *testing.T) {
 	done := make(chan error, 1)
 
 	go func() {
-		_, err := client.Execute(&Command{
+		_, err := client.Execute(context.Background(), &Command{
 			Name:     "subscribe",
 			Topic:    "events",
 			ClientID: "consumer1",
@@ -290,7 +291,7 @@ func TestSubscribeWithMixedPrefixes(t *testing.T) {
 	done := make(chan error, 1)
 
 	go func() {
-		_, err := client.Execute(&Command{
+		_, err := client.Execute(context.Background(), &Command{
 			Name:     "subscribe",
 			Topic:    "events",
 			ClientID: "consumer1",
@@ -328,7 +329,7 @@ func TestSubscribeResumeFromStoredOffset(t *testing.T) {
 	firstDone := make(chan error, 1)
 
 	go func() {
-		_, err := client.Execute(&Command{
+		_, err := client.Execute(context.Background(), &Command{
 			Name:     "subscribe",
 			Topic:    "events",
 			ClientID: "consumer1",
@@ -363,7 +364,7 @@ func TestSubscribeResumeFromStoredOffset(t *testing.T) {
 	secondDone := make(chan error, 1)
 
 	go func() {
-		_, err := client.Execute(&Command{
+		_, err := client.Execute(context.Background(), &Command{
 			Name:     "subscribe",
 			Topic:    "events",
 			ClientID: "consumer1",
@@ -417,7 +418,7 @@ func TestSubscribeResumeFromCustomOffset(t *testing.T) {
 	firstDone := make(chan error, 1)
 
 	go func() {
-		_, err := client.Execute(&Command{
+		_, err := client.Execute(context.Background(), &Command{
 			Name:     "subscribe",
 			Topic:    "events",
 			ClientID: "consumer1",
@@ -452,7 +453,7 @@ func TestSubscribeResumeFromCustomOffset(t *testing.T) {
 	secondDone := make(chan error, 1)
 
 	go func() {
-		_, err := client.Execute(&Command{
+		_, err := client.Execute(context.Background(), &Command{
 			Name:     "subscribe",
 			Topic:    "events",
 			ClientID: "consumer1",
@@ -476,4 +477,88 @@ func TestSubscribeResumeFromCustomOffset(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("second consumer did not stop")
 	}
+}
+
+func TestSubscribeGracefulDisconnect(t *testing.T) {
+	client, srv := startTestServer(t)
+
+	// 1. Create a topic.
+	createTestTopic(t, client, "events")
+
+	// 2. Start the first subscription with a cancellable context.
+	ctx, cancel := context.WithCancel(context.Background())
+
+	firstDone := make(chan error, 1)
+
+	go func() {
+		_, err := client.Execute(ctx, &Command{
+			Name:     "subscribe",
+			Topic:    "events",
+			ClientID: "consumer_shutdown",
+		})
+		firstDone <- err
+	}()
+
+	// 3. Wait until the consumer is registered.
+	waitForConsumerRegistration(t, client, "consumer_shutdown")
+
+	// 4. Cancel the subscription.
+	cancel()
+
+	// 5. The first subscription should finish successfully.
+	select {
+	case err := <-firstDone:
+		if err != nil {
+			t.Fatalf("expected graceful disconnect, got: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("subscription did not stop after cancellation")
+	}
+
+	// 6. Subscribe again using the same ClientID.
+	// This should work if the previous session was disconnected.
+	secondDone := make(chan error, 1)
+
+	go func() {
+		_, err := client.Execute(context.Background(), &Command{
+			Name:     "subscribe",
+			Topic:    "events",
+			ClientID: "consumer_shutdown",
+		})
+		secondDone <- err
+	}()
+
+	// 7. Produce a message to verify the new subscription is active.
+	produceTestMessage(t, client, "events", "user.created", "Alice")
+
+	// The second subscription must receive and acknowledge the message.
+	waitForOffset(t, client, "consumer_shutdown", 1)
+
+	// 8. Shut down the server and wait for the second subscription.
+	srv.ShutdownWithTimeout(100 * time.Millisecond)
+
+	select {
+	case err := <-secondDone:
+		if err != nil {
+			t.Fatalf("second subscription failed: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("second subscription did not stop")
+	}
+}
+
+func waitForConsumerDisconnected(t *testing.T, c *consumer.Consumer) {
+	t.Helper()
+
+	deadline := time.Now().Add(2 * time.Second)
+
+	for time.Now().Before(deadline) {
+		if !c.IsConnected() {
+			return
+		}
+
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	t.Fatal("consumer was not disconnected")
 }

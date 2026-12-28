@@ -1,6 +1,7 @@
 package client
 
 import (
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -10,7 +11,11 @@ import (
 	"tree_nity/internal/ipc"
 )
 
-func (c *Client) subscribe(command *Command) error {
+func (c *Client) subscribe(ctx context.Context, command *Command) error {
+	if ctx.Err() != nil {
+		return nil
+	}
+
 	req := ipc.Request{
 		Op:        ipc.OpSubscribe,
 		Topic:     command.Topic,
@@ -41,10 +46,33 @@ func (c *Client) subscribe(command *Command) error {
 	}
 	defer fifo.Close()
 
-	return c.readMessages(fifo, command)
+	done := make(chan struct{})
+	defer close(done)
+
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = fifo.Close()
+		case <-done:
+		}
+	}()
+
+	readErr := c.readMessages(fifo, command)
+
+	if ctx.Err() != nil {
+		if err := c.disconnect(command); err != nil {
+			return err
+		}
+		return nil
+	}
+
+	return readErr
 }
 
-func (c *Client) readMessages(fifo *os.File, command *Command) error {
+func (c *Client) readMessages(
+	fifo *os.File,
+	command *Command,
+) error {
 	for {
 		packet, err := ipc.ReadConsumerPacket(fifo)
 		if err != nil {
@@ -68,9 +96,27 @@ func (c *Client) readMessages(fifo *os.File, command *Command) error {
 			return nil
 
 		default:
-			return fmt.Errorf("unexpected consumer packet operation: %d", packet.Op)
+			return fmt.Errorf(
+				"unexpected consumer packet operation: %d",
+				packet.Op,
+			)
 		}
 	}
+}
+
+func (c *Client) disconnect(command *Command) error {
+	req := ipc.Request{
+		Op:       ipc.OpDisconnect,
+		Topic:    command.Topic,
+		ClientID: command.ClientID,
+	}
+
+	response, err := c.sendRequest(req)
+	if err != nil {
+		return err
+	}
+
+	return checkResponse(response)
 }
 
 func (c *Client) printMessage(packet ipc.ConsumerPacket, raw bool) error {

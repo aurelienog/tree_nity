@@ -2,6 +2,7 @@ package client
 
 import (
 	"bytes"
+	"context"
 	"strings"
 	"testing"
 
@@ -83,7 +84,7 @@ func TestProduceTextIntegration(t *testing.T) {
 		"user:Alice\norder:Order created\n",
 	)
 
-	_, err := c.Execute(&Command{
+	_, err := c.Execute(context.Background(), &Command{
 		Name:  "create",
 		Topic: "orders",
 	})
