@@ -5,6 +5,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -453,5 +455,149 @@ func TestE2EReconnectAndReplay(t *testing.T) {
 	l2, err := r2.ReadString('\n')
 	if err != nil || strings.TrimSpace(l2) != "k:m2" {
 		t.Fatalf("replay line 2 = %q, want k:m2 (err=%v)", l2, err)
+	}
+}
+
+func TestE2ELargeReplayNoDeadlock(t *testing.T) {
+	bins := buildBinaries(t)
+	srv := startServerProcess(t, bins.server)
+	ipcPath := srv.ipcPath
+
+	_, _, code := runClient(t, bins.client, nil, ipcPath, "create", "big_topic")
+	if code != 0 {
+		t.Fatalf("create big_topic failed: code=%d", code)
+	}
+
+	// 3000 messages (~240 KiB consumer payload + ~110 KiB ACKs): exceeds Linux 64 KiB pipe buffer on BOTH FIFOs.
+	const totalMsgs = 3000
+	var input bytes.Buffer
+	padding := strings.Repeat("x", 60)
+	for i := 0; i < totalMsgs; i++ {
+		fmt.Fprintf(&input, "k:%d:%s\n", i, padding)
+	}
+
+	_, stderr, code := runClient(t, bins.client, input.Bytes(), ipcPath, "produce", "big_topic")
+	if code != 0 {
+		t.Fatalf("produce %d messages failed: code=%d stderr=%q", totalMsgs, code, stderr)
+	}
+
+	subCmd := exec.Command(bins.client, ipcPath, "subscribe", "big_topic", "big_reader")
+	subStdout, err := subCmd.StdoutPipe()
+	if err != nil {
+		t.Fatalf("StdoutPipe: %v", err)
+	}
+	if err := subCmd.Start(); err != nil {
+		t.Fatalf("start big_reader: %v", err)
+	}
+	defer func() {
+		_ = subCmd.Process.Signal(syscall.SIGINT)
+		_ = subCmd.Wait()
+	}()
+
+	reader := bufio.NewReader(subStdout)
+	confirm, err := reader.ReadString('\n')
+	if err != nil || strings.TrimSpace(confirm) != "subscribed to big_topic" {
+		t.Fatalf("confirm = %q, err = %v", confirm, err)
+	}
+
+	for i := 0; i < totalMsgs; i++ {
+		line, err := reader.ReadString('\n')
+		if err != nil {
+			t.Fatalf("read message %d/%d failed: %v", i, totalMsgs, err)
+		}
+		want := fmt.Sprintf("k:%d:%s", i, padding)
+		if strings.TrimSpace(line) != want {
+			t.Fatalf("message %d mismatch: got %q, want %q", i, strings.TrimSpace(line), want)
+		}
+	}
+
+	var meta consumer.Metadata
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		out, _, code := runClient(t, bins.client, nil, ipcPath, "info", "big_reader")
+		if code == 0 && json.Unmarshal([]byte(strings.TrimSpace(out)), &meta) == nil && meta.Offset == totalMsgs {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if meta.Offset != totalMsgs {
+		t.Fatalf("big_reader offset = %d, want %d", meta.Offset, totalMsgs)
+	}
+}
+
+func TestE2EGhostConsumerEvictedAfterKill9(t *testing.T) {
+	bins := buildBinaries(t)
+	srv := startServerProcess(t, bins.server)
+	ipcPath := srv.ipcPath
+
+	_, _, code := runClient(t, bins.client, nil, ipcPath, "create", "ghost_topic")
+	if code != 0 {
+		t.Fatalf("create ghost_topic failed: code=%d", code)
+	}
+
+	// Start subscriber and kill it abruptly with SIGKILL (kill -9 -> cannot send OpDisconnect).
+	sub1 := exec.Command(bins.client, ipcPath, "subscribe", "ghost_topic", "ghost_c")
+	out1, _ := sub1.StdoutPipe()
+	if err := sub1.Start(); err != nil {
+		t.Fatalf("start sub1: %v", err)
+	}
+	if confirm, err := bufio.NewReader(out1).ReadString('\n'); err != nil || strings.TrimSpace(confirm) != "subscribed to ghost_topic" {
+		_ = sub1.Process.Kill()
+		t.Fatalf("sub1 confirm = %q, err = %v", confirm, err)
+	}
+	_ = sub1.Process.Kill()
+	_ = sub1.Wait()
+
+	// Reconnecting with the SAME name must evict the dead ghost session and succeed!
+	sub2 := exec.Command(bins.client, ipcPath, "subscribe", "ghost_topic", "ghost_c")
+	out2, _ := sub2.StdoutPipe()
+	if err := sub2.Start(); err != nil {
+		t.Fatalf("start sub2: %v", err)
+	}
+	defer func() {
+		_ = sub2.Process.Signal(syscall.SIGINT)
+		_ = sub2.Wait()
+	}()
+
+	r2 := bufio.NewReader(out2)
+	confirm2, err := r2.ReadString('\n')
+	if err != nil || strings.TrimSpace(confirm2) != "subscribed to ghost_topic" {
+		t.Fatalf("reconnect after kill -9 failed: confirm=%q err=%v", confirm2, err)
+	}
+
+	_, _, code = runClient(t, bins.client, []byte("alive:yes\n"), ipcPath, "produce", "ghost_topic")
+	if code != 0 {
+		t.Fatalf("produce after ghost eviction failed: code=%d", code)
+	}
+	line, err := r2.ReadString('\n')
+	if err != nil || strings.TrimSpace(line) != "alive:yes" {
+		t.Fatalf("sub2 line = %q, want alive:yes (err=%v)", line, err)
+	}
+}
+
+func TestE2EMalformedGarbageRecovery(t *testing.T) {
+	bins := buildBinaries(t)
+	srv := startServerProcess(t, bins.server)
+	ipcPath := srv.ipcPath
+
+	_, _, code := runClient(t, bins.client, nil, ipcPath, "create", "resilient")
+	if code != 0 {
+		t.Fatalf("create resilient failed: code=%d", code)
+	}
+
+	// Inject raw garbage directly into Main FIFO (like `echo hello > $IPC`).
+	f, err := os.OpenFile(ipcPath, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatalf("open main fifo for garbage write: %v", err)
+	}
+	_, _ = f.Write([]byte("hello\n"))
+	_ = f.Close()
+
+	// Give server a brief moment to detect ErrMalformedPacket and drain garbage.
+	time.Sleep(30 * time.Millisecond)
+
+	out, stderr, code := runClient(t, bins.client, nil, ipcPath, "list")
+	if code != 0 || strings.TrimSpace(out) != "resilient" {
+		t.Fatalf("server failed to recover after garbage input: code=%d out=%q stderr=%q", code, out, stderr)
 	}
 }
