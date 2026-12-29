@@ -288,14 +288,27 @@ func ReadConsumerPacket(r io.Reader) (ConsumerPacket, error) {
 }
 
 func readFrame(r io.Reader, maxLen int) ([]byte, error) {
-	var hdr [8]byte
-	if _, err := io.ReadFull(r, hdr[:]); err != nil {
+	// Resynchronize byte-by-byte until the 4-byte "TRNY" magic header is matched.
+	var b [1]byte
+	matched := 0
+	for matched < len(frameMagic) {
+		if _, err := io.ReadFull(r, b[:]); err != nil {
+			return nil, err
+		}
+		if b[0] == frameMagic[matched] {
+			matched++
+		} else if b[0] == frameMagic[0] {
+			matched = 1
+		} else {
+			matched = 0
+		}
+	}
+
+	var lenBuf [4]byte
+	if _, err := io.ReadFull(r, lenBuf[:]); err != nil {
 		return nil, err
 	}
-	if hdr[0] != frameMagic[0] || hdr[1] != frameMagic[1] || hdr[2] != frameMagic[2] || hdr[3] != frameMagic[3] {
-		return nil, ErrMalformedPacket
-	}
-	bodyLen := int(binary.LittleEndian.Uint32(hdr[4:8]))
+	bodyLen := int(binary.LittleEndian.Uint32(lenBuf[:]))
 	if bodyLen == 0 || bodyLen > maxLen {
 		return nil, ErrMalformedPacket
 	}
