@@ -1,6 +1,7 @@
 package server
 
 import (
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -8,20 +9,22 @@ import (
 	"tree_nity/internal/ipc"
 )
 
-// Shutdown gracefully stops the server:
+// Shutdown gracefully stops the server within ShutdownTimeout (5s):
 //  1. Rejects new work while still accepting pending ACKs and Disconnects.
 //  2. Stops all topic worker goroutines so no new messages are delivered.
-//  3. Waits up to ShutdownTimeout (5s) for connected consumers to commit pending messages.
-//  4. Sends OpShutdown sentinel to every connected consumer so they exit cleanly with code 0.
+//  3. Waits within the single global deadline for in-flight work and pending ACKs.
+//  4. Sends OpShutdown sentinel to all connected consumers in parallel so they exit with code 0.
 //  5. Cleans up all consumer FIFOs and the Main FIFO.
 func (s *Server) Shutdown() {
 	s.ShutdownWithTimeout(config.ShutdownTimeout)
 }
 
-// ShutdownWithTimeout performs graceful shutdown with a custom ACK wait timeout (useful for tests).
+// ShutdownWithTimeout performs graceful shutdown bounded by a single global deadline.
 func (s *Server) ShutdownWithTimeout(timeout time.Duration) {
 	s.shutdownOnce.Do(func() {
-		// Set shuttingDown under subMu so no in-flight handleSubscribe can race wg.Add(1) with wg.Wait().
+		deadline := time.Now().Add(timeout)
+
+		// Set shuttingDown under subMu so no in-flight subscribe/produce can race wg.Add(1) with wg.Wait().
 		s.subMu.Lock()
 		atomic.StoreInt32(&s.shuttingDown, 1)
 		s.subMu.Unlock()
@@ -31,27 +34,35 @@ func (s *Server) ShutdownWithTimeout(timeout time.Duration) {
 		// Stop all topic workers so no new deliveries start during shutdown.
 		s.topics.Close()
 
-		// Wait for any in-flight replay goroutines to finish before checking pending ACKs.
-		s.wg.Wait()
+		// Wait for in-flight replay/produce goroutines up to the global deadline.
+		waitGroupWithDeadline(&s.wg, deadline)
 
-		// Wait up to timeout for connected consumers to ACK delivered messages.
-		s.waitForPendingAcks(timeout)
+		// Wait for connected consumers to ACK delivered messages within remaining budget.
+		if remaining := time.Until(deadline); remaining > 0 {
+			s.waitForPendingAcks(remaining)
+		}
 
-		// Snapshot all active sessions, notify them with OpShutdown, and clean up their FIFOs.
+		// Snapshot all active sessions and notify them in parallel with OpShutdown.
 		active := s.detachAllSessions()
+		var notifyWG sync.WaitGroup
 		for _, sess := range active {
 			if pm := s.getPrefixManager(sess.topic); pm != nil {
 				_ = pm.Unregister(sess.prefix, sess.consumer.GetClientID())
 			}
 			sess.consumer.SetConnected(false)
 
-			sess.mu.Lock()
-			sess.closed = true
-			_ = ipc.WriteConsumerPacket(sess.fifo, ipc.ConsumerPacket{Op: ipc.OpShutdown})
-			sess.mu.Unlock()
+			notifyWG.Add(1)
+			go func(sess *activeSession) {
+				defer notifyWG.Done()
+				sess.mu.Lock()
+				sess.closed = true
+				_ = ipc.WriteConsumerPacketWithTimeout(sess.fifo, ipc.ConsumerPacket{Op: ipc.OpShutdown}, 200*time.Millisecond)
+				sess.mu.Unlock()
+			}(sess)
 		}
+		notifyWG.Wait()
 
-		// Give consumers a brief moment to read the OpShutdown sentinel before closing/removing FIFOs.
+		// Give consumers a brief moment to read OpShutdown before closing/removing FIFOs.
 		if len(active) > 0 {
 			time.Sleep(50 * time.Millisecond)
 		}
@@ -76,8 +87,33 @@ func (s *Server) ShutdownWithTimeout(timeout time.Duration) {
 	})
 }
 
+func waitGroupWithDeadline(wg *sync.WaitGroup, deadline time.Time) {
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+
+	remaining := time.Until(deadline)
+	if remaining <= 0 {
+		select {
+		case <-done:
+		default:
+		}
+		return
+	}
+
+	timer := time.NewTimer(remaining)
+	defer timer.Stop()
+
+	select {
+	case <-done:
+	case <-timer.C:
+	}
+}
+
 func (s *Server) waitForPendingAcks(timeout time.Duration) {
-	if !s.hasPendingAcks() {
+	if timeout <= 0 || !s.hasPendingAcks() {
 		return
 	}
 
@@ -98,10 +134,7 @@ func (s *Server) hasPendingAcks() bool {
 	defer s.sessionsMu.RUnlock()
 
 	for _, sess := range s.sessions {
-		sess.mu.Lock()
-		pending := sess.hasPending && !sess.closed
-		sess.mu.Unlock()
-		if pending {
+		if sess.isPending() {
 			return true
 		}
 	}

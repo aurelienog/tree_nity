@@ -1,11 +1,13 @@
 package server
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"strings"
+	"syscall"
 
 	"tree_nity/internal/config"
 	"tree_nity/internal/consumer"
@@ -34,7 +36,7 @@ func (s *Server) handleRequest(req ipc.Request) {
 	case ipc.OpTopicExists:
 		s.handleTopicExists(req)
 	case ipc.OpProduce:
-		s.handleProduce(req)
+		s.dispatchProduce(req)
 	case ipc.OpSubscribe:
 		s.handleSubscribe(req)
 	case ipc.OpAck:
@@ -47,6 +49,27 @@ func (s *Server) handleRequest(req ipc.Request) {
 			ErrMsg:   fmt.Sprintf("unknown operation code: %d", req.Op),
 		})
 	}
+}
+
+// dispatchProduce runs handleProduce in its own goroutine so Serve() stays responsive
+// for ACKs and other topics remain independent.
+func (s *Server) dispatchProduce(req ipc.Request) {
+	s.subMu.Lock()
+	if s.isShuttingDown() {
+		s.subMu.Unlock()
+		s.reply(req.ReplyPath, ipc.Response{
+			ExitCode: config.ExitIPCError,
+			ErrMsg:   "server is shutting down",
+		})
+		return
+	}
+	s.wg.Add(1)
+	s.subMu.Unlock()
+
+	go func() {
+		defer s.wg.Done()
+		s.handleProduce(req)
+	}()
 }
 
 func (s *Server) handleCreate(req ipc.Request) {
@@ -204,13 +227,15 @@ func (s *Server) handleSubscribe(req ipc.Request) {
 		return
 	}
 
-	var c *consumer.Consumer
-	var startOffset uint32
 	consumerPath := s.consumerIPCPath(req.ClientID)
 
 	existing, err := s.consumers.Get(req.ClientID)
-	if err == nil {
-		if existing.IsConnected() {
+	if err == nil && existing.IsConnected() {
+		oldSess := s.getSession(req.ClientID)
+		if oldSess != nil && oldSess.clientPID > 0 && !isProcessAlive(oldSess.clientPID) {
+			// Previous consumer died abruptly (e.g. kill -9): evict ghost session before reconnecting.
+			s.disconnectSessionLocked(req.ClientID, oldSess)
+		} else {
 			s.subMu.Unlock()
 			s.reply(req.ReplyPath, ipc.Response{
 				ExitCode: config.ExitTopicError,
@@ -218,7 +243,23 @@ func (s *Server) handleSubscribe(req ipc.Request) {
 			})
 			return
 		}
+	}
 
+	// Open the dedicated Consumer FIFO BEFORE mutating stored metadata so failures leave state clean.
+	fifo, err := ipc.OpenServerFIFO(consumerPath)
+	if err != nil {
+		s.subMu.Unlock()
+		s.reply(req.ReplyPath, ipc.Response{
+			ExitCode: config.ExitIPCError,
+			ErrMsg:   err.Error(),
+		})
+		return
+	}
+
+	var c *consumer.Consumer
+	var startOffset uint32
+
+	if existing != nil {
 		// Returning subscriber: resolve offset before updating topic/prefix.
 		var reqOff *uint32
 		if req.HasOffset {
@@ -231,6 +272,7 @@ func (s *Server) handleSubscribe(req ipc.Request) {
 		}
 		startOffset, err = consumer.ResolveOffset(existing, reqOff)
 		if err != nil {
+			_ = ipc.CloseAndRemove(fifo, consumerPath)
 			s.subMu.Unlock()
 			s.reply(req.ReplyPath, ipc.Response{
 				ExitCode: config.ExitGeneralError,
@@ -255,6 +297,7 @@ func (s *Server) handleSubscribe(req ipc.Request) {
 		}
 		startOffset, err = consumer.ResolveOffset(c, reqOff)
 		if err != nil {
+			_ = ipc.CloseAndRemove(fifo, consumerPath)
 			s.subMu.Unlock()
 			s.reply(req.ReplyPath, ipc.Response{
 				ExitCode: config.ExitGeneralError,
@@ -263,6 +306,7 @@ func (s *Server) handleSubscribe(req ipc.Request) {
 			return
 		}
 		if err := s.consumers.Register(c); err != nil {
+			_ = ipc.CloseAndRemove(fifo, consumerPath)
 			s.subMu.Unlock()
 			s.reply(req.ReplyPath, ipc.Response{
 				ExitCode: config.ExitTopicError,
@@ -272,16 +316,6 @@ func (s *Server) handleSubscribe(req ipc.Request) {
 		}
 	}
 
-	fifo, err := ipc.OpenServerFIFO(consumerPath)
-	if err != nil {
-		s.subMu.Unlock()
-		s.reply(req.ReplyPath, ipc.Response{
-			ExitCode: config.ExitIPCError,
-			ErrMsg:   err.Error(),
-		})
-		return
-	}
-
 	c.SetConnected(true)
 	sess := &activeSession{
 		consumer:      c,
@@ -289,6 +323,7 @@ func (s *Server) handleSubscribe(req ipc.Request) {
 		ipcPath:       consumerPath,
 		topic:         req.Topic,
 		prefix:        req.Prefix,
+		clientPID:     req.ClientPID,
 		nextToDeliver: startOffset,
 	}
 
@@ -316,7 +351,13 @@ func (s *Server) handleSubscribe(req ipc.Request) {
 	// Deliver historical messages matching the prefix in strict offset order.
 	go func() {
 		defer s.wg.Done()
-		defer sess.mu.Unlock()
+		var failed bool
+		defer func() {
+			sess.mu.Unlock()
+			if failed {
+				s.disconnectSession(req.ClientID, sess)
+			}
+		}()
 
 		if sess.closed || s.isShuttingDown() {
 			return
@@ -331,6 +372,7 @@ func (s *Server) handleSubscribe(req ipc.Request) {
 			}
 			if err := writeDeliverPacket(sess, msg); err != nil {
 				fmt.Fprintf(os.Stderr, "server: replay to %s failed: %v\n", req.ClientID, err)
+				failed = true
 				return
 			}
 		}
@@ -348,7 +390,12 @@ func (s *Server) handleAck(req ipc.Request) {
 		return
 	}
 
-	tp, err := s.topics.Get(c.GetTopic())
+	currentTopic := c.GetTopic()
+	if req.Topic != "" && req.Topic != currentTopic {
+		return
+	}
+
+	tp, err := s.topics.Get(currentTopic)
 	if err != nil {
 		return
 	}
@@ -364,11 +411,8 @@ func (s *Server) handleAck(req ipc.Request) {
 	c.UpdateLastSeen()
 
 	if sess := s.getSession(req.ClientID); sess != nil {
-		sess.mu.Lock()
-		if sess.hasPending && c.GetOffset() > sess.lastDelivered {
-			sess.hasPending = false
-		}
-		sess.mu.Unlock()
+		// Uses sess.ackMu (never sess.mu) so ACKs never deadlock with an active replay!
+		sess.markAcked(c.GetOffset())
 	}
 	s.notifyAck()
 }
@@ -381,17 +425,26 @@ func (s *Server) handleDisconnect(req ipc.Request) {
 func (s *Server) disconnectConsumer(clientID string) {
 	s.subMu.Lock()
 	defer s.subMu.Unlock()
+	s.disconnectSessionLocked(clientID, nil)
+}
 
+func (s *Server) disconnectSession(clientID string, expected *activeSession) {
+	s.subMu.Lock()
+	defer s.subMu.Unlock()
+	s.disconnectSessionLocked(clientID, expected)
+}
+
+// disconnectSessionLocked cleans up clientID's active session. Caller MUST hold s.subMu.
+// If expected != nil, it only disconnects if the current session matches expected (prevents ABA races).
+func (s *Server) disconnectSessionLocked(clientID string, expected *activeSession) {
 	s.sessionsMu.Lock()
 	sess, exists := s.sessions[clientID]
-	if exists {
-		delete(s.sessions, clientID)
-	}
-	s.sessionsMu.Unlock()
-
-	if !exists {
+	if !exists || (expected != nil && sess != expected) {
+		s.sessionsMu.Unlock()
 		return
 	}
+	delete(s.sessions, clientID)
+	s.sessionsMu.Unlock()
 
 	if pm := s.getPrefixManager(sess.topic); pm != nil {
 		_ = pm.Unregister(sess.prefix, clientID)
@@ -399,10 +452,10 @@ func (s *Server) disconnectConsumer(clientID string) {
 
 	// Keep consumer metadata in HashMap (for info & reconnect); only mark disconnected.
 	sess.consumer.SetConnected(false)
+	sess.clearPending()
 
 	sess.mu.Lock()
 	sess.closed = true
-	sess.hasPending = false
 	_ = ipc.CloseAndRemove(sess.fifo, sess.ipcPath)
 	sess.mu.Unlock()
 
@@ -424,4 +477,25 @@ func validateClientID(id string) error {
 		Topic:    "placeholder",
 	}
 	return meta.Validate()
+}
+
+// isProcessAlive checks whether a Linux process with pid still exists and is not a zombie.
+func isProcessAlive(pid uint32) bool {
+	if pid == 0 {
+		return true
+	}
+	err := syscall.Kill(int(pid), 0)
+	if err != nil && !errors.Is(err, syscall.EPERM) {
+		return false
+	}
+	// On Linux, unreaped zombies still succeed kill(pid, 0); check /proc/<pid>/stat state.
+	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err == nil {
+		if idx := bytes.LastIndexByte(data, ')'); idx >= 0 && idx+2 < len(data) {
+			if data[idx+2] == 'Z' {
+				return false
+			}
+		}
+	}
+	return true
 }
