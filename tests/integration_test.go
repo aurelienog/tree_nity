@@ -601,3 +601,54 @@ func TestE2EMalformedGarbageRecovery(t *testing.T) {
 		t.Fatalf("server failed to recover after garbage input: code=%d out=%q stderr=%q", code, out, stderr)
 	}
 }
+
+func TestE2EProduceGracefulCtrlCAndInvalidIPC(t *testing.T) {
+	bins := buildBinaries(t)
+	srv := startServerProcess(t, bins.server)
+	ipcPath := srv.ipcPath
+
+	// Invalid IPC path on produce MUST exit with code 1 (not 3).
+	if _, _, code := runClient(t, bins.client, []byte("k:v\n"), "/tmp/no_such_server_99999", "produce", "orders"); code != 1 {
+		t.Fatalf("produce invalid IPC: got exit code %d, want 1", code)
+	}
+
+	_, _, code := runClient(t, bins.client, nil, ipcPath, "create", "interactive")
+	if code != 0 {
+		t.Fatalf("create interactive failed: code=%d", code)
+	}
+
+	// Start interactive produce with an open stdin pipe, then send SIGINT (Ctrl+C).
+	prodCmd := exec.Command(bins.client, ipcPath, "produce", "interactive")
+	stdinPipe, err := prodCmd.StdinPipe()
+	if err != nil {
+		t.Fatalf("StdinPipe: %v", err)
+	}
+	defer stdinPipe.Close()
+
+	if err := prodCmd.Start(); err != nil {
+		t.Fatalf("start produce: %v", err)
+	}
+
+	// Write one valid line, give it a moment to send, then send SIGINT.
+	_, _ = stdinPipe.Write([]byte("hello:world\n"))
+	time.Sleep(80 * time.Millisecond)
+
+	if err := prodCmd.Process.Signal(syscall.SIGINT); err != nil {
+		t.Fatalf("SIGINT produce: %v", err)
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		done <- prodCmd.Wait()
+	}()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("produce did not exit cleanly with code 0 on SIGINT: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		_ = prodCmd.Process.Kill()
+		t.Fatal("produce hung on SIGINT (Ctrl+C)")
+	}
+}
