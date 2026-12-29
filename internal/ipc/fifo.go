@@ -50,10 +50,30 @@ func OpenServerFIFO(path string) (*os.File, error) {
 	return f, nil
 }
 
+// DrainFIFO discards any unread garbage bytes currently buffered in a non-blocking FIFO
+// so the server can resynchronize after receiving malformed input.
+func DrainFIFO(f *os.File) {
+	if f == nil {
+		return
+	}
+	var discard [4096]byte
+	_ = f.SetReadDeadline(time.Now().Add(5 * time.Millisecond))
+	for {
+		if _, err := f.Read(discard[:]); err != nil {
+			break
+		}
+	}
+	_ = f.SetReadDeadline(time.Time{})
+}
+
 // SendRequest validates the Main FIFO and writes an encoded Request in a single atomic Write() <= PIPE_BUF.
 func SendRequest(mainFIFOPath string, req Request) error {
 	if !IsFIFO(mainFIFOPath) {
 		return fmt.Errorf("%w: %s", ErrInvalidIPC, mainFIFOPath)
+	}
+
+	if req.ClientPID == 0 {
+		req.ClientPID = uint32(os.Getpid())
 	}
 
 	packet, err := EncodeRequest(req)
@@ -181,11 +201,19 @@ func OpenConsumerFIFORead(path string) (*os.File, error) {
 
 // WriteConsumerPacket writes one ConsumerPacket atomically to a server-held Consumer FIFO.
 func WriteConsumerPacket(f *os.File, pkt ConsumerPacket) error {
+	return WriteConsumerPacketWithTimeout(f, pkt, defaultWriteTimeout)
+}
+
+// WriteConsumerPacketWithTimeout writes one ConsumerPacket with a custom write deadline.
+func WriteConsumerPacketWithTimeout(f *os.File, pkt ConsumerPacket, timeout time.Duration) error {
+	if timeout <= 0 {
+		timeout = defaultWriteTimeout
+	}
 	packet, err := EncodeConsumerPacket(pkt)
 	if err != nil {
 		return err
 	}
-	_ = f.SetWriteDeadline(time.Now().Add(defaultWriteTimeout))
+	_ = f.SetWriteDeadline(time.Now().Add(timeout))
 	n, err := f.Write(packet)
 	if err != nil {
 		return mapWriteIOErr(err)

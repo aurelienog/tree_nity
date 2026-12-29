@@ -27,6 +27,8 @@ const (
 	OpShutdown OpCode = 10
 )
 
+var frameMagic = [4]byte{'T', 'R', 'N', 'Y'}
+
 var (
 	// ErrPacketTooLarge is returned when an encoded request exceeds PIPE_BUF (4096 bytes).
 	ErrPacketTooLarge = errors.New("ipc packet exceeds PIPE_BUF (4096 bytes)")
@@ -44,6 +46,7 @@ type Request struct {
 	Prefix    string
 	HasOffset bool
 	Offset    uint32
+	ClientPID uint32 // OS PID of the sending client (auto-filled by SendRequest)
 	Key       []byte
 	Value     []byte
 }
@@ -65,11 +68,12 @@ type ConsumerPacket struct {
 	Value  []byte
 }
 
-// EncodeRequest serializes a Request into a single length-prefixed buffer <= PIPE_BUF.
+// EncodeRequest serializes a Request into a single magic+length-prefixed buffer <= PIPE_BUF.
 func EncodeRequest(req Request) ([]byte, error) {
 	bodyLen := 1 + // Op
 		1 + // HasOffset flag
 		4 + // Offset
+		4 + // ClientPID
 		2 + len(req.ReplyPath) +
 		2 + len(req.Topic) +
 		2 + len(req.ClientID) +
@@ -77,15 +81,16 @@ func EncodeRequest(req Request) ([]byte, error) {
 		4 + len(req.Key) +
 		4 + len(req.Value)
 
-	totalLen := 4 + bodyLen
+	totalLen := 8 + bodyLen
 	if totalLen > config.MaxPacketSize {
 		return nil, fmt.Errorf("%w: %d bytes", ErrPacketTooLarge, totalLen)
 	}
 
 	buf := make([]byte, totalLen)
-	binary.LittleEndian.PutUint32(buf[0:4], uint32(bodyLen))
+	copy(buf[0:4], frameMagic[:])
+	binary.LittleEndian.PutUint32(buf[4:8], uint32(bodyLen))
 
-	pos := 4
+	pos := 8
 	buf[pos] = byte(req.Op)
 	pos++
 
@@ -95,6 +100,9 @@ func EncodeRequest(req Request) ([]byte, error) {
 	pos++
 
 	binary.LittleEndian.PutUint32(buf[pos:pos+4], req.Offset)
+	pos += 4
+
+	binary.LittleEndian.PutUint32(buf[pos:pos+4], req.ClientPID)
 	pos += 4
 
 	pos = writeString16(buf, pos, req.ReplyPath)
@@ -107,7 +115,7 @@ func EncodeRequest(req Request) ([]byte, error) {
 	return buf, nil
 }
 
-// ReadRequest reads one length-prefixed Request from r.
+// ReadRequest reads one framed Request from r.
 func ReadRequest(r io.Reader) (Request, error) {
 	body, err := readFrame(r, config.MaxPacketSize)
 	if err != nil {
@@ -117,7 +125,7 @@ func ReadRequest(r io.Reader) (Request, error) {
 }
 
 func decodeRequestBody(body []byte) (Request, error) {
-	if len(body) < 6 {
+	if len(body) < 10 {
 		return Request{}, ErrMalformedPacket
 	}
 
@@ -130,6 +138,9 @@ func decodeRequestBody(body []byte) (Request, error) {
 	pos++
 
 	req.Offset = binary.LittleEndian.Uint32(body[pos : pos+4])
+	pos += 4
+
+	req.ClientPID = binary.LittleEndian.Uint32(body[pos : pos+4])
 	pos += 4
 
 	var err error
@@ -157,7 +168,7 @@ func decodeRequestBody(body []byte) (Request, error) {
 	return req, nil
 }
 
-// EncodeResponse serializes a Response into a length-prefixed buffer.
+// EncodeResponse serializes a Response into a framed buffer.
 func EncodeResponse(resp Response) ([]byte, error) {
 	bodyLen := 1 + // ExitCode
 		4 + // Offset
@@ -165,10 +176,11 @@ func EncodeResponse(resp Response) ([]byte, error) {
 		2 + len(resp.ErrMsg) +
 		4 + len(resp.Payload)
 
-	buf := make([]byte, 4+bodyLen)
-	binary.LittleEndian.PutUint32(buf[0:4], uint32(bodyLen))
+	buf := make([]byte, 8+bodyLen)
+	copy(buf[0:4], frameMagic[:])
+	binary.LittleEndian.PutUint32(buf[4:8], uint32(bodyLen))
 
-	pos := 4
+	pos := 8
 	buf[pos] = resp.ExitCode
 	pos++
 
@@ -182,9 +194,8 @@ func EncodeResponse(resp Response) ([]byte, error) {
 	return buf, nil
 }
 
-// ReadResponse reads one length-prefixed Response from r.
+// ReadResponse reads one framed Response from r.
 func ReadResponse(r io.Reader) (Response, error) {
-	// Responses can carry large topic lists on dedicated 1-to-1 reply FIFOs (up to 1 MiB).
 	const maxResponseSize = 1 << 20
 	body, err := readFrame(r, maxResponseSize)
 	if err != nil {
@@ -224,15 +235,16 @@ func EncodeConsumerPacket(pkt ConsumerPacket) ([]byte, error) {
 		4 + len(pkt.Key) +
 		4 + len(pkt.Value)
 
-	totalLen := 4 + bodyLen
+	totalLen := 8 + bodyLen
 	if totalLen > config.MaxPacketSize {
 		return nil, fmt.Errorf("%w: %d bytes", ErrPacketTooLarge, totalLen)
 	}
 
 	buf := make([]byte, totalLen)
-	binary.LittleEndian.PutUint32(buf[0:4], uint32(bodyLen))
+	copy(buf[0:4], frameMagic[:])
+	binary.LittleEndian.PutUint32(buf[4:8], uint32(bodyLen))
 
-	pos := 4
+	pos := 8
 	buf[pos] = byte(pkt.Op)
 	pos++
 
@@ -245,7 +257,7 @@ func EncodeConsumerPacket(pkt ConsumerPacket) ([]byte, error) {
 	return buf, nil
 }
 
-// ReadConsumerPacket reads one length-prefixed ConsumerPacket from r.
+// ReadConsumerPacket reads one framed ConsumerPacket from r.
 func ReadConsumerPacket(r io.Reader) (ConsumerPacket, error) {
 	body, err := readFrame(r, config.MaxPacketSize)
 	if err != nil {
@@ -276,11 +288,14 @@ func ReadConsumerPacket(r io.Reader) (ConsumerPacket, error) {
 }
 
 func readFrame(r io.Reader, maxLen int) ([]byte, error) {
-	var lenBuf [4]byte
-	if _, err := io.ReadFull(r, lenBuf[:]); err != nil {
+	var hdr [8]byte
+	if _, err := io.ReadFull(r, hdr[:]); err != nil {
 		return nil, err
 	}
-	bodyLen := int(binary.LittleEndian.Uint32(lenBuf[:]))
+	if hdr[0] != frameMagic[0] || hdr[1] != frameMagic[1] || hdr[2] != frameMagic[2] || hdr[3] != frameMagic[3] {
+		return nil, ErrMalformedPacket
+	}
+	bodyLen := int(binary.LittleEndian.Uint32(hdr[4:8]))
 	if bodyLen == 0 || bodyLen > maxLen {
 		return nil, ErrMalformedPacket
 	}
