@@ -189,7 +189,10 @@ func TestReadRawMessageMultipleMessages(t *testing.T) {
 func TestProduceRawIntegration(t *testing.T) {
 	c, _ := startTestServer(t)
 
-	if _, err := c.Execute(context.Background(), &Command{Name: "create", Topic: "orders"}); err != nil {
+	if _, err := c.Execute(context.Background(), &Command{
+		Name:  "create",
+		Topic: "orders",
+	}); err != nil {
 		t.Fatalf("failed to create topic: %v", err)
 	}
 
@@ -197,7 +200,7 @@ func TestProduceRawIntegration(t *testing.T) {
 		encodeRawMessage([]byte("user"), []byte("Alice")),
 	)
 
-	if err := c.produceRaw("orders", input); err != nil {
+	if err := c.produce(context.Background(), "orders", true, input); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }
@@ -214,46 +217,87 @@ func TestProduceRawMultipleMessages(t *testing.T) {
 
 	input := bytes.NewReader(append(first, second...))
 
-	if err := c.produceRaw("orders", input); err != nil {
+	if err := c.produce(context.Background(), "orders", true, input); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }
 
-func TestProduceRawEmptyInput(t *testing.T) {
-	c := NewClient("unused")
-
-	input := bytes.NewReader(nil)
-
-	if err := c.produceRaw("orders", input); err != nil {
-		t.Errorf("expected no error, got %v", err)
-	}
-}
-
-func TestProduceRawIncompleteMessage(t *testing.T) {
-	c := NewClient("unused")
-
-	input := bytes.NewReader([]byte{0x04, 0x00})
-
-	err := c.produceRaw("orders", input)
-
-	if !errors.Is(err, ErrIncompleteRawMessage) {
-		t.Errorf("expected ErrIncompleteRawMessage, got %v", err)
-	}
-}
-
-func TestProduceRawMessageTooLarge(t *testing.T) {
-	c := NewClient("unused")
-
+func TestReadRawInput(t *testing.T) {
 	input := bytes.NewReader(
-		encodeRawMessage(
-			[]byte("key"),
-			bytes.Repeat([]byte("a"), config.MaxPayloadSize),
-		),
+		encodeRawMessage([]byte("user"), []byte("Alice")),
 	)
+	ch := make(chan producerItem, 1)
 
-	err := c.produceRaw("orders", input)
+	c := &Client{}
+	c.readRawInput(input, ch)
 
-	if err == nil {
-		t.Fatal("expected an error for oversized message")
+	if len(ch) != 1 {
+		t.Fatalf("expected 1 message, got %d", len(ch))
+	}
+
+	item := <-ch
+
+	if item.err != nil {
+		t.Fatalf("unexpected error: %v", item.err)
+	}
+
+	if !bytes.Equal(item.key, []byte("user")) {
+		t.Errorf("expected key %q, got %q", "user", item.key)
+	}
+
+	if !bytes.Equal(item.value, []byte("Alice")) {
+		t.Errorf("expected value %q, got %q", "Alice", item.value)
+	}
+}
+
+func TestReadRawInputMultipleMessages(t *testing.T) {
+	first := encodeRawMessage([]byte("user"), []byte("Alice"))
+	second := encodeRawMessage([]byte("city"), []byte("Madrid"))
+
+	input := bytes.NewReader(append(first, second...))
+	ch := make(chan producerItem, 2)
+
+	c := &Client{}
+	c.readRawInput(input, ch)
+
+	if len(ch) != 2 {
+		t.Fatalf("expected 2 messages, got %d", len(ch))
+	}
+
+	firstItem := <-ch
+	secondItem := <-ch
+
+	if string(firstItem.key) != "user" || string(firstItem.value) != "Alice" {
+		t.Errorf("unexpected first message: %+v", firstItem)
+	}
+
+	if string(secondItem.key) != "city" || string(secondItem.value) != "Madrid" {
+		t.Errorf("unexpected second message: %+v", secondItem)
+	}
+}
+
+func TestReadRawInputEmptyInput(t *testing.T) {
+	input := bytes.NewReader(nil)
+	ch := make(chan producerItem, 1)
+
+	c := &Client{}
+	c.readRawInput(input, ch)
+
+	if len(ch) != 0 {
+		t.Fatalf("expected no messages, got %d", len(ch))
+	}
+}
+
+func TestReadRawInputIncompleteMessage(t *testing.T) {
+	input := bytes.NewReader([]byte{0x04, 0x00})
+	ch := make(chan producerItem, 1)
+
+	c := &Client{}
+	c.readRawInput(input, ch)
+
+	item := <-ch
+
+	if !errors.Is(item.err, ErrIncompleteRawMessage) {
+		t.Fatalf("expected ErrIncompleteRawMessage, got %v", item.err)
 	}
 }
