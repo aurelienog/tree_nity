@@ -20,15 +20,45 @@ import (
 // activeSession tracks the runtime IPC state of a currently connected consumer.
 type activeSession struct {
 	mu            sync.Mutex // serializes replay + live writes on this consumer's FIFO
+	ackMu         sync.Mutex // short-lived lock ONLY for hasPending & lastDelivered (never held during I/O)
 	consumer      *consumer.Consumer
 	fifo          *os.File
 	ipcPath       string
 	topic         string
 	prefix        string
+	clientPID     uint32
 	nextToDeliver uint32
 	hasPending    bool
 	lastDelivered uint32
 	closed        bool
+}
+
+func (a *activeSession) markDelivered(offset uint32) {
+	a.ackMu.Lock()
+	a.lastDelivered = offset
+	a.hasPending = true
+	a.ackMu.Unlock()
+}
+
+func (a *activeSession) markAcked(committedOffset uint32) {
+	a.ackMu.Lock()
+	if a.hasPending && committedOffset > a.lastDelivered {
+		a.hasPending = false
+	}
+	a.ackMu.Unlock()
+}
+
+func (a *activeSession) clearPending() {
+	a.ackMu.Lock()
+	a.hasPending = false
+	a.ackMu.Unlock()
+}
+
+func (a *activeSession) isPending() bool {
+	a.ackMu.Lock()
+	p := a.hasPending
+	a.ackMu.Unlock()
+	return p
 }
 
 // Server is the central Treenity message queue broker coordinating IPC, topics, and consumers.
@@ -42,7 +72,7 @@ type Server struct {
 	prefixMu sync.RWMutex
 	prefixes map[string]*consumer.PrefixManager // one PrefixManager (Trie) per topic
 
-	subMu      sync.Mutex // serializes subscribe/disconnect transitions
+	subMu      sync.Mutex // serializes subscribe/disconnect/shutdown transitions
 	sessionsMu sync.RWMutex
 	sessions   map[string]*activeSession // clientID -> active session
 
@@ -108,6 +138,9 @@ func (s *Server) Serve() error {
 				return nil
 			}
 			fmt.Fprintf(os.Stderr, "server: read request error: %v\n", err)
+			if errors.Is(err, ipc.ErrMalformedPacket) {
+				ipc.DrainFIFO(s.mainFIFO)
+			}
 			continue
 		}
 
@@ -174,13 +207,17 @@ func (s *Server) onTopicMessage(topicName string, msg message.Message) {
 
 func (s *Server) deliverToSession(sess *activeSession, msg message.Message) {
 	sess.mu.Lock()
-	defer sess.mu.Unlock()
-
 	if sess.closed || msg.Offset < sess.nextToDeliver {
+		sess.mu.Unlock()
 		return
 	}
-	if err := writeDeliverPacket(sess, msg); err != nil {
-		fmt.Fprintf(os.Stderr, "server: deliver to %s failed: %v\n", sess.consumer.GetClientID(), err)
+	err := writeDeliverPacket(sess, msg)
+	clientID := sess.consumer.GetClientID()
+	sess.mu.Unlock()
+
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "server: deliver to %s failed (evicting dead session): %v\n", clientID, err)
+		go s.disconnectSession(clientID, sess)
 	}
 }
 
@@ -196,8 +233,7 @@ func writeDeliverPacket(sess *activeSession, msg message.Message) error {
 		return err
 	}
 	sess.nextToDeliver = msg.Offset + 1
-	sess.lastDelivered = msg.Offset
-	sess.hasPending = true
+	sess.markDelivered(msg.Offset)
 	return nil
 }
 
