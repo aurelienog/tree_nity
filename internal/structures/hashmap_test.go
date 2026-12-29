@@ -1,6 +1,9 @@
 package structures
 
-import "testing"
+import (
+	"fmt"
+	"testing"
+)
 
 func TestNewHashMap(t *testing.T) {
 	h := NewHashMap(5)
@@ -195,5 +198,27 @@ func TestDeleteEmptyHashMap(t *testing.T) {
 
 	if h.Size != 0 {
 		t.Errorf("expected size 0, got %d", h.Size)
+	}
+}
+
+func TestHashMapDynamicResize(t *testing.T) {
+	h := NewHashMap(4)
+
+	for i := 0; i < 100; i++ {
+		h.Insert(fmt.Sprintf("client_%03d", i), i)
+	}
+
+	if h.Capacity <= 4 {
+		t.Fatalf("expected HashMap capacity to grow beyond 4, got %d", h.Capacity)
+	}
+	if h.Size != 100 {
+		t.Fatalf("expected size 100, got %d", h.Size)
+	}
+	for i := 0; i < 100; i++ {
+		key := fmt.Sprintf("client_%03d", i)
+		entry := h.Get(key)
+		if entry == nil || entry.Value != i {
+			t.Fatalf("Get(%q) = %v, want %d", key, entry, i)
+		}
 	}
 }
