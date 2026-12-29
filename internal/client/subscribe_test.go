@@ -632,13 +632,14 @@ func TestSubscribeDisconnectsWhenMessageOutputFails(t *testing.T) {
 		t.Fatalf("failed to create pipe: %v", err)
 	}
 
+	// Set os.Stdout BEFORE starting the goroutine (no data race on global os.Stdout).
+	os.Stdout = writer
+
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
 	done := make(chan error, 1)
-
 	go func() {
-		os.Stdout = reader
 		done <- client.subscribe(ctx, &Command{
 			Name:     "subscribe",
 			Topic:    "events",
@@ -646,32 +647,36 @@ func TestSubscribeDisconnectsWhenMessageOutputFails(t *testing.T) {
 		})
 	}()
 
-	// Esperar a que el consumer esté registrado.
+	// Wait for consumer registration (and "subscribed to events" written to pipe).
 	waitForConsumerRegistration(t, client, "consumer_message_error")
 
-	// Cerramos el extremo de lectura para provocar un error de escritura.
+	// Close read end of pipe so the next write to os.Stdout fails with EPIPE.
 	reader.Close()
-
-	// Restauramos stdout y producimos un mensaje.
-	os.Stdout = oldStdout
-	writer.Close()
 
 	produceTestMessage(t, client, "events", "user.created", "Alice")
 
 	select {
 	case err := <-done:
 		if err == nil {
+			os.Stdout = oldStdout
+			writer.Close()
 			t.Fatal("expected stdout write error")
 		}
 	case <-time.After(2 * time.Second):
+		cancel()
+		<-done
+		os.Stdout = oldStdout
+		writer.Close()
 		t.Fatal("subscription did not stop after stdout failure")
 	}
 
-	// Comprobar que el consumer puede volver a suscribirse.
-	// La desconexión anterior debe haber liberado su sesión.
+	// Restore os.Stdout ONLY AFTER the goroutine has completely exited.
+	os.Stdout = oldStdout
+	writer.Close()
+
+	// Verify the same ClientID can subscribe again (previous session was cleanly disconnected).
 	ctx2, cancel2 := context.WithCancel(context.Background())
 	secondDone := make(chan error, 1)
-
 	go func() {
 		secondDone <- client.subscribe(ctx2, &Command{
 			Name:     "subscribe",
@@ -681,7 +686,6 @@ func TestSubscribeDisconnectsWhenMessageOutputFails(t *testing.T) {
 	}()
 
 	waitForConsumerRegistration(t, client, "consumer_message_error")
-
 	cancel2()
 
 	select {

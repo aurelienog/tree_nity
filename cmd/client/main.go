@@ -22,6 +22,7 @@ func run(args []string) int {
 		context.Background(),
 		os.Interrupt,
 		syscall.SIGTERM,
+		syscall.SIGHUP,
 	)
 	defer stop()
 
