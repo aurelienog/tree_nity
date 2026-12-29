@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"testing"
 	"time"
 
@@ -561,4 +562,136 @@ func waitForConsumerDisconnected(t *testing.T, c *consumer.Consumer) {
 	}
 
 	t.Fatal("consumer was not disconnected")
+}
+
+func TestSubscribeDisconnectsWhenInitialOutputFails(t *testing.T) {
+	client, srv := startTestServer(t)
+
+	createTestTopic(t, client, "events")
+
+	oldStdout := os.Stdout
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("failed to create pipe: %v", err)
+	}
+
+	os.Stdout = reader
+
+	command := &Command{
+		Name:     "subscribe",
+		Topic:    "events",
+		ClientID: "consumer_output_error",
+	}
+
+	err = client.subscribe(context.Background(), command)
+
+	os.Stdout = oldStdout
+	reader.Close()
+	writer.Close()
+
+	if err == nil {
+		t.Fatal("expected stdout write error")
+	}
+
+	// Comprobar que el mismo ClientID puede suscribirse otra vez.
+	// Si la sesión anterior quedó activa, el servidor debería rechazarlo.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	done := make(chan error, 1)
+
+	go func() {
+		done <- client.subscribe(ctx, command)
+	}()
+
+	produceTestMessage(t, client, "events", "user.created", "Alice")
+	waitForOffset(t, client, "consumer_output_error", 1)
+
+	cancel()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("second subscription failed: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("second subscription did not stop")
+	}
+
+	srv.ShutdownWithTimeout(100 * time.Millisecond)
+}
+
+func TestSubscribeDisconnectsWhenMessageOutputFails(t *testing.T) {
+	client, srv := startTestServer(t)
+
+	createTestTopic(t, client, "events")
+
+	oldStdout := os.Stdout
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("failed to create pipe: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	done := make(chan error, 1)
+
+	go func() {
+		os.Stdout = reader
+		done <- client.subscribe(ctx, &Command{
+			Name:     "subscribe",
+			Topic:    "events",
+			ClientID: "consumer_message_error",
+		})
+	}()
+
+	// Esperar a que el consumer esté registrado.
+	waitForConsumerRegistration(t, client, "consumer_message_error")
+
+	// Cerramos el extremo de lectura para provocar un error de escritura.
+	reader.Close()
+
+	// Restauramos stdout y producimos un mensaje.
+	os.Stdout = oldStdout
+	writer.Close()
+
+	produceTestMessage(t, client, "events", "user.created", "Alice")
+
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("expected stdout write error")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("subscription did not stop after stdout failure")
+	}
+
+	// Comprobar que el consumer puede volver a suscribirse.
+	// La desconexión anterior debe haber liberado su sesión.
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	secondDone := make(chan error, 1)
+
+	go func() {
+		secondDone <- client.subscribe(ctx2, &Command{
+			Name:     "subscribe",
+			Topic:    "events",
+			ClientID: "consumer_message_error",
+		})
+	}()
+
+	waitForConsumerRegistration(t, client, "consumer_message_error")
+
+	cancel2()
+
+	select {
+	case err := <-secondDone:
+		if err != nil {
+			t.Fatalf("second subscription failed: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("second subscription did not stop")
+	}
+
+	srv.ShutdownWithTimeout(100 * time.Millisecond)
 }

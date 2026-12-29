@@ -46,6 +46,7 @@ func (c *Client) subscribe(ctx context.Context, command *Command) error {
 	defer fifo.Close()
 
 	if _, err := fmt.Fprintf(os.Stdout, "subscribed to %s\n", command.Topic); err != nil {
+		_ = c.disconnect(command)
 		return err
 	}
 
@@ -67,6 +68,10 @@ func (c *Client) subscribe(ctx context.Context, command *Command) error {
 			return err
 		}
 		return nil
+	}
+
+	if readErr != nil && !errors.Is(readErr, ErrServerDisconnected) {
+		_ = c.disconnect(command)
 	}
 
 	return readErr
