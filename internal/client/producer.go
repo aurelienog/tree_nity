@@ -2,6 +2,7 @@ package client
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -12,62 +13,58 @@ import (
 	"tree_nity/internal/message"
 )
 
-func (c *Client) produce(topic string, raw bool, input io.Reader) error {
-	if err := c.checkTopicExists(topic); err != nil {
+type producerItem struct {
+	key   []byte
+	value []byte
+	err   error
+}
+
+func (c *Client) produce(
+	ctx context.Context,
+	topic string,
+	raw bool,
+	input io.Reader,
+) error {
+	rc, err := ipc.NewReplyChannel()
+	if err != nil {
+		return ErrClientIPC
+	}
+	defer rc.Close()
+
+	if err := c.checkTopicExistsWithChannel(rc, topic); err != nil {
 		return err
 	}
 
-	if raw {
-		return c.produceRaw(topic, input)
-	}
+	ch := make(chan producerItem, 1)
 
-	return c.produceText(topic, input)
-}
+	go func() {
+		defer close(ch)
 
-func (c *Client) produceText(topic string, input io.Reader) error {
-	scanner := bufio.NewScanner(input)
-
-	for scanner.Scan() {
-		line := strings.TrimSuffix(scanner.Text(), "\r")
-
-		key, value, err := parseTextMessage(line)
-		if err != nil {
-			return err
+		if raw {
+			c.readRawInput(input, ch)
+			return
 		}
 
-		if len(key)+len(value) > config.MaxPayloadSize {
-			return fmt.Errorf(
-				"message exceeds maximum payload size of %d bytes",
-				config.MaxPayloadSize,
-			)
-		}
+		c.readTextInput(input, ch)
+	}()
 
-		if err := c.sendMessage(topic, key, value); err != nil {
-			return err
-		}
-	}
-
-	if err := scanner.Err(); err != nil {
-		return err
-	}
-
-	return nil
-}
-
-func (c *Client) produceRaw(topic string, input io.Reader) error {
 	for {
-		key, value, err := readRawMessage(input)
-
-		if errors.Is(err, io.EOF) {
+		select {
+		case <-ctx.Done():
 			return nil
-		}
 
-		if err != nil {
-			return err
-		}
+		case item, ok := <-ch:
+			if !ok {
+				return nil
+			}
 
-		if err := c.sendMessage(topic, key, value); err != nil {
-			return err
+			if item.err != nil {
+				return item.err
+			}
+
+			if err := c.sendMessageWithChannel(rc, topic, item.key, item.value); err != nil {
+				return err
+			}
 		}
 	}
 }
@@ -93,23 +90,6 @@ func parseTextMessage(line string) ([]byte, []byte, error) {
 	return []byte(key), []byte(value), nil
 }
 
-func (c *Client) sendMessage(topic string, key, value []byte) error {
-	response, err := c.sendRequest(ipc.Request{
-		Op:    ipc.OpProduce,
-		Topic: topic,
-		Key:   key,
-		Value: value,
-	})
-	if err != nil {
-		if errors.Is(err, ErrInvalidIPC) {
-			return ErrServerDisconnected
-		}
-		return err
-	}
-
-	return checkResponse(response)
-}
-
 func (c *Client) checkTopicExists(topic string) error {
 	resp, err := c.sendRequest(ipc.Request{
 		Op:    ipc.OpTopicExists,
@@ -120,4 +100,100 @@ func (c *Client) checkTopicExists(topic string) error {
 	}
 
 	return checkResponse(resp)
+}
+
+func (c *Client) readTextInput(input io.Reader, ch chan<- producerItem) {
+	scanner := bufio.NewScanner(input)
+
+	for scanner.Scan() {
+		line := strings.TrimSuffix(scanner.Text(), "\r")
+
+		if line == "" {
+			continue
+		}
+
+		key, value, err := parseTextMessage(line)
+		if err != nil {
+			ch <- producerItem{err: err}
+			return
+		}
+
+		if len(key)+len(value) > config.MaxPayloadSize {
+			ch <- producerItem{
+				err: fmt.Errorf(
+					"message exceeds maximum payload size of %d bytes",
+					config.MaxPayloadSize,
+				),
+			}
+			return
+		}
+
+		ch <- producerItem{
+			key:   key,
+			value: value,
+		}
+	}
+
+	if err := scanner.Err(); err != nil {
+		ch <- producerItem{err: err}
+	}
+}
+
+func (c *Client) readRawInput(input io.Reader, ch chan<- producerItem) {
+	for {
+		key, value, err := readRawMessage(input)
+
+		if errors.Is(err, io.EOF) {
+			return
+		}
+
+		if err != nil {
+			ch <- producerItem{err: err}
+			return
+		}
+
+		ch <- producerItem{
+			key:   key,
+			value: value,
+		}
+	}
+}
+
+func (c *Client) checkTopicExistsWithChannel(
+	rc *ipc.ReplyChannel,
+	topic string,
+) error {
+	response, err := rc.Call(c.ipcIdentifier, ipc.Request{
+		Op:    ipc.OpTopicExists,
+		Topic: topic,
+	}, 0)
+	if err != nil {
+		if errors.Is(err, ipc.ErrInvalidIPC) {
+			return ErrServerDisconnected
+		}
+		return ErrServerDisconnected
+	}
+
+	return checkResponse(response)
+}
+
+func (c *Client) sendMessageWithChannel(
+	rc *ipc.ReplyChannel,
+	topic string,
+	key, value []byte,
+) error {
+	response, err := rc.Call(c.ipcIdentifier, ipc.Request{
+		Op:    ipc.OpProduce,
+		Topic: topic,
+		Key:   key,
+		Value: value,
+	}, 0)
+	if err != nil {
+		if errors.Is(err, ipc.ErrInvalidIPC) {
+			return ErrServerDisconnected
+		}
+		return ErrServerDisconnected
+	}
+
+	return checkResponse(response)
 }

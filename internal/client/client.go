@@ -37,7 +37,7 @@ func (c *Client) Execute(ctx context.Context, command *Command) (string, error) 
 		return c.getConsumerInfo(command.ClientID)
 
 	case "produce":
-		return "", c.produce(command.Topic, command.Raw, os.Stdin)
+		return "", c.produce(ctx, command.Topic, command.Raw, os.Stdin)
 
 	case "subscribe":
 		return "", c.subscribe(ctx, command)

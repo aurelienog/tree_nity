@@ -3,9 +3,10 @@ package client
 import (
 	"bytes"
 	"context"
-	"errors"
+	"io"
 	"strings"
 	"testing"
+	"time"
 
 	"tree_nity/internal/config"
 )
@@ -81,10 +82,6 @@ func TestParseTextMessage(t *testing.T) {
 func TestProduceTextIntegration(t *testing.T) {
 	c, _ := startTestServer(t)
 
-	input := strings.NewReader(
-		"user:Alice\norder:Order created\n",
-	)
-
 	_, err := c.Execute(context.Background(), &Command{
 		Name:  "create",
 		Topic: "orders",
@@ -93,66 +90,145 @@ func TestProduceTextIntegration(t *testing.T) {
 		t.Fatalf("could not create topic: %v", err)
 	}
 
-	err = c.produceText("orders", input)
+	input := strings.NewReader(
+		"user:Alice\norder:Order created\n",
+	)
+
+	err = c.produce(context.Background(), "orders", false, input)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }
 
-func TestProduceTextLineTooLarge(t *testing.T) {
+func TestReadTextInput(t *testing.T) {
+	input := strings.NewReader("user:Alice\norder:Created\n")
+	ch := make(chan producerItem, 2)
+
+	c := &Client{}
+	c.readTextInput(input, ch)
+
+	if len(ch) != 2 {
+		t.Fatalf("expected 2 messages, got %d", len(ch))
+	}
+
+	first := <-ch
+	if string(first.key) != "user" || string(first.value) != "Alice" {
+		t.Errorf("unexpected first message: %+v", first)
+	}
+
+	second := <-ch
+	if string(second.key) != "order" || string(second.value) != "Created" {
+		t.Errorf("unexpected second message: %+v", second)
+	}
+}
+
+func TestReadTextInputEmptyLines(t *testing.T) {
+	input := strings.NewReader("\nuser:Alice\n\n")
+	ch := make(chan producerItem, 1)
+
+	c := &Client{}
+	c.readTextInput(input, ch)
+
+	if len(ch) != 1 {
+		t.Fatalf("expected 1 message, got %d", len(ch))
+	}
+
+	item := <-ch
+	if string(item.key) != "user" || string(item.value) != "Alice" {
+		t.Errorf("unexpected message: %+v", item)
+	}
+}
+
+func TestReadTextInputLineTooLarge(t *testing.T) {
 	input := strings.NewReader(
 		"key:" + strings.Repeat("a", config.MaxPayloadSize),
 	)
+	ch := make(chan producerItem, 1)
 
-	c := NewClient("/nonexistent/server.fifo")
+	c := &Client{}
+	c.readTextInput(input, ch)
 
-	err := c.produceText("orders", input)
+	item := <-ch
 
-	if err == nil {
-		t.Fatal("expected an error for an oversized message")
+	if item.err == nil {
+		t.Fatal("expected an error for oversized message")
 	}
 
-	if !strings.Contains(err.Error(), "maximum payload size") {
-		t.Fatalf("expected payload size error, got: %v", err)
-	}
-}
-
-func TestProduceTextEmptyInput(t *testing.T) {
-	c := NewClient("/nonexistent/server.fifo")
-
-	err := c.produceText("orders", strings.NewReader(""))
-
-	if err != nil {
-		t.Fatalf("expected no error for empty input, got: %v", err)
+	if !strings.Contains(item.err.Error(), "maximum payload size") {
+		t.Errorf("unexpected error: %v", item.err)
 	}
 }
 
-func TestProduceTextInvalidMessage(t *testing.T) {
-	c := NewClient("/nonexistent/server.fifo")
-
+func TestReadTextInputInvalidMessage(t *testing.T) {
 	input := strings.NewReader("invalidmessage\n")
+	ch := make(chan producerItem, 1)
 
-	err := c.produceText("orders", input)
+	c := &Client{}
+	c.readTextInput(input, ch)
 
-	if err == nil {
-		t.Fatal("expected an error for invalid message format")
+	item := <-ch
+
+	if item.err == nil {
+		t.Fatal("expected an error for invalid message")
 	}
 
-	if !strings.Contains(err.Error(), "expected key:body") {
-		t.Fatalf("unexpected error: %v", err)
+	if !strings.Contains(item.err.Error(), "expected key:body") {
+		t.Errorf("unexpected error: %v", item.err)
 	}
 }
 
-func TestSendMessageMapsRemovedFIFOToServerDisconnected(t *testing.T) {
-	c := NewClient(t.TempDir() + "/removed.server.fifo")
+type blockingReader struct {
+	started chan struct{}
+	release chan struct{}
+}
 
-	// Before producing, checkTopicExists must still report ErrInvalidIPC (exit code 1).
-	if err := c.checkTopicExists("orders"); !errors.Is(err, ErrInvalidIPC) {
-		t.Fatalf("checkTopicExists() err = %v, want %v", err, ErrInvalidIPC)
+func (r *blockingReader) Read(p []byte) (int, error) {
+	close(r.started)
+	<-r.release
+	return 0, io.EOF
+}
+
+func TestProduceCancelWhileWaitingForInput(t *testing.T) {
+	c, _ := startTestServer(t)
+
+	if _, err := c.Execute(context.Background(), &Command{
+		Name:  "create",
+		Topic: "orders",
+	}); err != nil {
+		t.Fatalf("failed to create topic: %v", err)
 	}
 
-	// Once producing has started, a vanished server FIFO means the server shut down (exit code 3).
-	if err := c.sendMessage("orders", []byte("k"), []byte("v")); !errors.Is(err, ErrServerDisconnected) {
-		t.Fatalf("sendMessage() err = %v, want %v", err, ErrServerDisconnected)
+	reader := &blockingReader{
+		started: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	defer close(reader.release)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	done := make(chan error, 1)
+
+	go func() {
+		done <- c.produce(ctx, "orders", false, reader)
+	}()
+
+	// Esperamos a que la goroutine empiece a leer stdin.
+	select {
+	case <-reader.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("producer did not start reading input")
+	}
+
+	// Simulamos Ctrl+C.
+	cancel()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("expected clean cancellation, got: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("producer did not stop after context cancellation")
 	}
 }
