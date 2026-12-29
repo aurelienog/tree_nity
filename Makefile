@@ -18,4 +18,7 @@ re: clean all
 test:
 	go test -v -race ./...
 
-.PHONY: all server client clean re test
+test-e2e:
+	go test -v -race -count=1 ./tests/...
+
+.PHONY: all server client clean re test test-e2e
