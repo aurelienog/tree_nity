@@ -169,7 +169,7 @@ func (c *Client) checkTopicExistsWithChannel(
 	}, 0)
 	if err != nil {
 		if errors.Is(err, ipc.ErrInvalidIPC) {
-			return ErrServerDisconnected
+			return ErrInvalidIPC
 		}
 		return ErrServerDisconnected
 	}
