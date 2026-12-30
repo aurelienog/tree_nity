@@ -10,12 +10,16 @@ import (
 	"path/filepath"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"tree_nity/internal/consumer"
 	"tree_nity/internal/ipc"
 	"tree_nity/internal/message"
+	"tree_nity/internal/structures"
 	"tree_nity/internal/topic"
 )
+
+const consumerDeliverTimeout = 300 * time.Millisecond
 
 // activeSession tracks the runtime IPC state of a currently connected consumer.
 type activeSession struct {
@@ -74,7 +78,7 @@ type Server struct {
 
 	subMu      sync.Mutex // serializes subscribe/disconnect/shutdown transitions
 	sessionsMu sync.RWMutex
-	sessions   map[string]*activeSession // clientID -> active session
+	sessions   *structures.HashMap // clientID -> *activeSession (uses custom HashMap)
 
 	shuttingDown int32 // atomic flag: 1 once shutdown begins
 	shutdownOnce sync.Once
@@ -101,7 +105,7 @@ func NewWithPath(mainFIFOPath string) *Server {
 		mainFIFOPath: mainFIFOPath,
 		consumers:    consumer.NewConsumerManager(),
 		prefixes:     make(map[string]*consumer.PrefixManager),
-		sessions:     make(map[string]*activeSession),
+		sessions:     structures.NewHashMap(16),
 		ackNotify:    make(chan struct{}, 1),
 		ctx:          ctx,
 		cancel:       cancel,
@@ -181,7 +185,12 @@ func (s *Server) ensurePrefixManager(topicName string) *consumer.PrefixManager {
 func (s *Server) getSession(clientID string) *activeSession {
 	s.sessionsMu.RLock()
 	defer s.sessionsMu.RUnlock()
-	return s.sessions[clientID]
+	entry := s.sessions.Get(clientID)
+	if entry == nil {
+		return nil
+	}
+	sess, _ := entry.Value.(*activeSession)
+	return sess
 }
 
 // onTopicMessage is called by each topic's dedicated worker goroutine whenever a new message is stored.
@@ -197,17 +206,25 @@ func (s *Server) onTopicMessage(topicName string, msg message.Message) {
 
 	clientIDs := pm.Match(msg.Key)
 	for _, clientID := range clientIDs {
+		if s.isShuttingDown() {
+			return
+		}
 		sess := s.getSession(clientID)
 		if sess == nil {
 			continue
 		}
-		s.deliverToSession(sess, msg)
+		s.deliverToSession(topicName, sess, msg)
 	}
 }
 
-func (s *Server) deliverToSession(sess *activeSession, msg message.Message) {
+func (s *Server) deliverToSession(topicName string, sess *activeSession, msg message.Message) {
+	if sess.clientPID > 0 && !isProcessAlive(sess.clientPID) {
+		go s.disconnectSession(sess.consumer.GetClientID(), sess)
+		return
+	}
+
 	sess.mu.Lock()
-	if sess.closed || msg.Offset < sess.nextToDeliver {
+	if sess.closed || sess.topic != topicName || !matchesPrefix(msg.Key, sess.prefix) || msg.Offset < sess.nextToDeliver {
 		sess.mu.Unlock()
 		return
 	}
@@ -221,7 +238,7 @@ func (s *Server) deliverToSession(sess *activeSession, msg message.Message) {
 	}
 }
 
-// writeDeliverPacket writes msg to sess.fifo. Caller MUST hold sess.mu.
+// writeDeliverPacket writes msg to sess.fifo with a bounded deadline. Caller MUST hold sess.mu.
 func writeDeliverPacket(sess *activeSession, msg message.Message) error {
 	pkt := ipc.ConsumerPacket{
 		Op:     ipc.OpDeliver,
@@ -229,7 +246,7 @@ func writeDeliverPacket(sess *activeSession, msg message.Message) error {
 		Key:    msg.Key,
 		Value:  msg.Value,
 	}
-	if err := ipc.WriteConsumerPacket(sess.fifo, pkt); err != nil {
+	if err := ipc.WriteConsumerPacketWithTimeout(sess.fifo, pkt, consumerDeliverTimeout); err != nil {
 		return err
 	}
 	sess.nextToDeliver = msg.Offset + 1

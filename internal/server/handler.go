@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -177,12 +178,15 @@ func (s *Server) handleProduce(req ipc.Request) {
 	offset, err := tp.Publish(s.ctx, msg)
 	if err != nil {
 		code := uint8(config.ExitIPCError)
+		errMsg := err.Error()
 		if errors.Is(err, message.ErrMessageTooLarge) {
 			code = config.ExitGeneralError
+		} else if s.isShuttingDown() || errors.Is(err, topic.ErrTopicClosed) || errors.Is(err, context.Canceled) {
+			errMsg = "server is shutting down"
 		}
 		s.reply(req.ReplyPath, ipc.Response{
 			ExitCode: code,
-			ErrMsg:   err.Error(),
+			ErrMsg:   errMsg,
 		})
 		return
 	}
@@ -260,13 +264,11 @@ func (s *Server) handleSubscribe(req ipc.Request) {
 	var startOffset uint32
 
 	if existing != nil {
-		// Returning subscriber: resolve offset before updating topic/prefix.
 		var reqOff *uint32
 		if req.HasOffset {
 			v := req.Offset
 			reqOff = &v
 		} else if existing.GetTopic() != req.Topic {
-			// Switching to a different topic without explicit --offset starts at 0.
 			zero := uint32(0)
 			reqOff = &zero
 		}
@@ -331,7 +333,7 @@ func (s *Server) handleSubscribe(req ipc.Request) {
 	sess.mu.Lock()
 
 	s.sessionsMu.Lock()
-	s.sessions[req.ClientID] = sess
+	s.sessions.Insert(req.ClientID, sess)
 	s.sessionsMu.Unlock()
 
 	pm := s.ensurePrefixManager(req.Topic)
@@ -365,6 +367,10 @@ func (s *Server) handleSubscribe(req ipc.Request) {
 		history := tp.GetFromOffset(startOffset)
 		for _, msg := range history {
 			if sess.closed || s.isShuttingDown() {
+				return
+			}
+			if sess.clientPID > 0 && !isProcessAlive(sess.clientPID) {
+				failed = true
 				return
 			}
 			if !matchesPrefix(msg.Key, sess.prefix) {
@@ -411,7 +417,7 @@ func (s *Server) handleAck(req ipc.Request) {
 	c.UpdateLastSeen()
 
 	if sess := s.getSession(req.ClientID); sess != nil {
-		// Uses sess.ackMu (never sess.mu) so ACKs never deadlock with an active replay!
+		// Uses sess.ackMu (never sess.mu) so ACKs never deadlock with an active replay.
 		sess.markAcked(c.GetOffset())
 	}
 	s.notifyAck()
@@ -438,12 +444,17 @@ func (s *Server) disconnectSession(clientID string, expected *activeSession) {
 // If expected != nil, it only disconnects if the current session matches expected (prevents ABA races).
 func (s *Server) disconnectSessionLocked(clientID string, expected *activeSession) {
 	s.sessionsMu.Lock()
-	sess, exists := s.sessions[clientID]
-	if !exists || (expected != nil && sess != expected) {
+	entry := s.sessions.Get(clientID)
+	if entry == nil {
 		s.sessionsMu.Unlock()
 		return
 	}
-	delete(s.sessions, clientID)
+	sess, ok := entry.Value.(*activeSession)
+	if !ok || (expected != nil && sess != expected) {
+		s.sessionsMu.Unlock()
+		return
+	}
+	s.sessions.Delete(clientID)
 	s.sessionsMu.Unlock()
 
 	if pm := s.getPrefixManager(sess.topic); pm != nil {

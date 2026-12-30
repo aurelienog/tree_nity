@@ -7,12 +7,13 @@ import (
 
 	"tree_nity/internal/config"
 	"tree_nity/internal/ipc"
+	"tree_nity/internal/structures"
 )
 
 // Shutdown gracefully stops the server within ShutdownTimeout (5s):
 //  1. Rejects new work while still accepting pending ACKs and Disconnects.
-//  2. Stops all topic worker goroutines so no new messages are delivered.
-//  3. Waits within the single global deadline for in-flight work and pending ACKs.
+//  2. Unblocks any stalled consumer FIFO writes and stops topic workers within the global deadline.
+//  3. Waits within the remaining budget for connected consumers to commit pending messages.
 //  4. Sends OpShutdown sentinel to all connected consumers in parallel so they exit with code 0.
 //  5. Cleans up all consumer FIFOs and the Main FIFO.
 func (s *Server) Shutdown() {
@@ -24,6 +25,12 @@ func (s *Server) ShutdownWithTimeout(timeout time.Duration) {
 	s.shutdownOnce.Do(func() {
 		deadline := time.Now().Add(timeout)
 
+		// Reserve a brief tail for sending OpShutdown + cleanup when timeout >= 500ms.
+		waitDeadline := deadline
+		if timeout >= 500*time.Millisecond {
+			waitDeadline = deadline.Add(-150 * time.Millisecond)
+		}
+
 		// Set shuttingDown under subMu so no in-flight subscribe/produce can race wg.Add(1) with wg.Wait().
 		s.subMu.Lock()
 		atomic.StoreInt32(&s.shuttingDown, 1)
@@ -31,14 +38,15 @@ func (s *Server) ShutdownWithTimeout(timeout time.Duration) {
 
 		s.cancel()
 
-		// Stop all topic workers so no new deliveries start during shutdown.
-		s.topics.Close()
+		// Immediately interrupt any blocked consumer FIFO writes so topic workers unblock at once.
+		s.interruptAllSessionWrites()
 
-		// Wait for in-flight replay/produce goroutines up to the global deadline.
-		waitGroupWithDeadline(&s.wg, deadline)
+		// Stop all topic workers and in-flight replay/produce goroutines within waitDeadline.
+		waitFuncWithDeadline(s.topics.Close, waitDeadline)
+		waitFuncWithDeadline(s.wg.Wait, waitDeadline)
 
 		// Wait for connected consumers to ACK delivered messages within remaining budget.
-		if remaining := time.Until(deadline); remaining > 0 {
+		if remaining := time.Until(waitDeadline); remaining > 0 {
 			s.waitForPendingAcks(remaining)
 		}
 
@@ -56,7 +64,7 @@ func (s *Server) ShutdownWithTimeout(timeout time.Duration) {
 				defer notifyWG.Done()
 				sess.mu.Lock()
 				sess.closed = true
-				_ = ipc.WriteConsumerPacketWithTimeout(sess.fifo, ipc.ConsumerPacket{Op: ipc.OpShutdown}, 200*time.Millisecond)
+				_ = ipc.WriteConsumerPacketWithTimeout(sess.fifo, ipc.ConsumerPacket{Op: ipc.OpShutdown}, 100*time.Millisecond)
 				sess.mu.Unlock()
 			}(sess)
 		}
@@ -87,10 +95,21 @@ func (s *Server) ShutdownWithTimeout(timeout time.Duration) {
 	})
 }
 
-func waitGroupWithDeadline(wg *sync.WaitGroup, deadline time.Time) {
+func (s *Server) interruptAllSessionWrites() {
+	now := time.Now()
+	s.sessionsMu.RLock()
+	s.sessions.ForEach(func(_ string, val interface{}) {
+		if sess, ok := val.(*activeSession); ok && sess.fifo != nil {
+			_ = sess.fifo.SetWriteDeadline(now)
+		}
+	})
+	s.sessionsMu.RUnlock()
+}
+
+func waitFuncWithDeadline(fn func(), deadline time.Time) {
 	done := make(chan struct{})
 	go func() {
-		wg.Wait()
+		fn()
 		close(done)
 	}()
 
@@ -133,12 +152,16 @@ func (s *Server) hasPendingAcks() bool {
 	s.sessionsMu.RLock()
 	defer s.sessionsMu.RUnlock()
 
-	for _, sess := range s.sessions {
-		if sess.isPending() {
-			return true
+	pending := false
+	s.sessions.ForEach(func(_ string, val interface{}) {
+		if pending {
+			return
 		}
-	}
-	return false
+		if sess, ok := val.(*activeSession); ok && sess.isPending() {
+			pending = true
+		}
+	})
+	return pending
 }
 
 func (s *Server) detachAllSessions() []*activeSession {
@@ -148,10 +171,12 @@ func (s *Server) detachAllSessions() []*activeSession {
 	s.sessionsMu.Lock()
 	defer s.sessionsMu.Unlock()
 
-	out := make([]*activeSession, 0, len(s.sessions))
-	for id, sess := range s.sessions {
-		out = append(out, sess)
-		delete(s.sessions, id)
-	}
+	out := make([]*activeSession, 0, s.sessions.Size)
+	s.sessions.ForEach(func(_ string, val interface{}) {
+		if sess, ok := val.(*activeSession); ok {
+			out = append(out, sess)
+		}
+	})
+	s.sessions = structures.NewHashMap(16)
 	return out
 }
