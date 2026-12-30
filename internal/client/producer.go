@@ -189,9 +189,6 @@ func (c *Client) sendMessageWithChannel(
 		Value: value,
 	}, 0)
 	if err != nil {
-		if errors.Is(err, ipc.ErrInvalidIPC) {
-			return ErrServerDisconnected
-		}
 		return ErrServerDisconnected
 	}
 
