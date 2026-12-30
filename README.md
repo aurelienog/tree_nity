@@ -189,7 +189,7 @@ Because a FIFO is unidirectional, bidirectional communication is achieved with t
 ### Custom client metadata HashMap (`internal/structures/hashmap.go`)
 
 - **Requirement**: Standard library maps are forbidden for client metadata indexing.
-- **Design**: Manually implemented hash table using **Separate chaining** (each bucket holds a singly linked list of `Entry` nodes containing `Key`, `Value`, and `Next`) with a polynomial rolling hash (`hash = (hash*31 + int(char)) % capacity`).
+- **Design**: Manually implemented hash table using **Separate chaining** (each bucket holds a singly linked list of `Entry` nodes containing `Key`, `Value`, and `Next`) with a byte-level polynomial rolling hash (`h = h*31 + uint32(key[i])`, indexed by `h % capacity`) and **dynamic resizing** (doubles capacity and rehashes when load factor exceeds `0.75`).
 - **Operations & Complexity**: `Insert`, `Get`, `Delete`, and `Contains` run in $O(1)$ average time. `ConsumerManager` wraps the HashMap with a `sync.RWMutex` so compound operations (such as checking for duplicates and inserting, or iterating all clients via `All()` on shutdown) remain atomic.
 
 ### Prefix matching Trie (`internal/structures/trie.go`)
