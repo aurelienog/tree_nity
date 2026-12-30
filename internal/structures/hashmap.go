@@ -45,7 +45,7 @@ func (h *HashMap) Insert(key string, value interface{}) {
 		current = current.Next
 	}
 
-	// Rehash when load factor exceeds 0.75 (skip resize for capacity==1 collision tests only if explicitly 1? No, resize only when capacity > 1 or always — note: TestInsertCollision & TestDeleteCollision use capacity=1!).
+	// Grow capacity when load factor exceeds 0.75.
 	if h.Capacity > 1 && (h.Size+1)*4 > h.Capacity*3 {
 		h.resize(h.Capacity * 2)
 		index = hash(key, h.Capacity)
@@ -114,4 +114,13 @@ func (h *HashMap) Delete(key string) {
 
 func (h *HashMap) Contains(key string) bool {
 	return h.Get(key) != nil
+}
+
+// ForEach invokes fn for every key-value pair currently stored in the HashMap.
+func (h *HashMap) ForEach(fn func(key string, value interface{})) {
+	for _, bucket := range h.Buckets {
+		for current := bucket; current != nil; current = current.Next {
+			fn(current.Key, current.Value)
+		}
+	}
 }
