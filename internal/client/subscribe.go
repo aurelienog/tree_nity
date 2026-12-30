@@ -94,7 +94,7 @@ func (c *Client) readMessages(
 			}
 
 			if err := c.acknowledge(command, packet.Offset); err != nil {
-				return err
+				fmt.Fprintf(os.Stderr, "client: ack failed for offset %d: %v\n", packet.Offset, err)
 			}
 
 		case ipc.OpShutdown:
