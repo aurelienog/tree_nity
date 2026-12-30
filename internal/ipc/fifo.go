@@ -12,7 +12,7 @@ import (
 
 const (
 	defaultWriteTimeout = 5 * time.Second
-	defaultReadTimeout  = 5 * time.Second
+	defaultReadTimeout  = 10 * time.Second
 )
 
 var (
@@ -102,6 +102,9 @@ func SendRequest(mainFIFOPath string, req Request) error {
 func SendResponse(replyPath string, resp Response) error {
 	if replyPath == "" {
 		return nil
+	}
+	if !IsFIFO(replyPath) {
+		return fmt.Errorf("%w: %s", ErrInvalidIPC, replyPath)
 	}
 	packet, err := EncodeResponse(resp)
 	if err != nil {
